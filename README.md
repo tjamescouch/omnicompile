@@ -3,6 +3,8 @@
 > **Compile once, govern everywhere.**
 > *(State the math once; compile to every silicon; fuzz differentially; prove formally.)*
 
+![Omnicompilation Pipeline](assets/hero.svg)
+
 **Omnicompilation** *(n., coined Dec 29, 2026)* — The engineering doctrine built on **three inseparable pillars**:
 
 1. **Omnicompilation** — Specify a system declaratively first in [`owl`](https://github.com/tjamescouch/owl), write its mathematics once in [Selection Calculus (`.sel`)](https://github.com/tjamescouch/sel), and lower its syntax tree and symbolically derived derivatives directly across **Mac CPU/Metal**, **Linux CPU/CUDA**, **synthesizable Verilog RTL**, and **zero-backend WebGPU browser instruments** with zero virtual machine and zero hand-written derivative kernels.

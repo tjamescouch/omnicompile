@@ -1,14 +1,16 @@
 # constraints
 
+target priority order, repository hygiene, and branch protection rules across omnicompiled repositories.
+
 ## target priority order
 
-1. **Mac First**: Apple Silicon CPU (`Accelerate` float64) and Apple Silicon GPU (Metal `f32` and `df64`).
-2. **CUDA & Linux CPU**: NVIDIA CUDA GPU kernels and zero-dependency Linux x86_64/ARM64 C++20/Python runners.
-3. **Synthesizable RTL**: IEEE 1364-2005 fixed-point Verilog via `sel2rtl`, bit-exact in `iverilog`, `owaveform`, and `ologic`.
-4. **Every Web-Native Platform**: zero-backend static `https://` apps running WebGPU WGSL, WebGL2 GLSL, WebAssembly, Web Workers, and WebXR.
+1. **Tier 1 — Mac First**: Apple Silicon CPU (`Accelerate` `float64`) and Apple Silicon GPU (Metal `f32` and hardware-FMA `df64`).
+2. **Tier 2 — CUDA & Linux CPU**: NVIDIA CUDA GPU kernels (`f64`, `df64`, `f32`, `cuda-tc`) and portable Linux x86_64/ARM64 C++20 and Python runners.
+3. **Tier 3 — Synthesizable RTL**: IEEE 1364-2005 fixed-point Verilog via `sel2rtl`, bit-exact in `iverilog`, `owaveform`, and `ologic` and proved via `yosys + z3`.
+4. **Tier 4 — Every Web-Native Platform**: zero-backend static `https://` apps running WebGPU WGSL, WebGL2 GLSL, WebAssembly, Web Workers, and WebXR.
 
-## repository & branch discipline
+## repository and branch discipline
 
-- every public repository carries a root `owl/product.md` specification with zero broken links and zero orphan files.
-- every public repository protects its default branch (`main`) against deletion and force-pushes.
-- every public repository is MIT licensed and leads its `README.md` with visual proof (*show, don't tell*).
+- place a root `owl/product.md` specification in every public repository with zero broken relative links and zero orphan `.md` files
+- protect every public repository's default branch (`main`) against deletion and force-pushes
+- license every public repository under MIT (`LICENSE`) and lead every `README.md` with visual proof rather than prose walls

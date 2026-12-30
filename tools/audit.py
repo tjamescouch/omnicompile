@@ -41,6 +41,7 @@ GITHUB_PAGES = {"actions", "commits", "discussions", "issues", "pulls", "release
 
 GIT_ENV = {
     "PATH": os.environ.get("PATH", ""),
+    "HOME": os.devnull,  # so that no ~/.netrc is found
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_TERMINAL_PROMPT": "0",
@@ -68,14 +69,23 @@ LINKS = [
     re.compile(r"\]\(\s*(?:<([^>\n]*)>|((?:[^\s()\\]|\\.|\([^\s()]*\))+))"),  # [a](b), ![a](b)
     # [a]: b "title", alone on its line; prose may wrap onto "[-1, 1]: a policy"
     re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>]+)>?[ \t]*(?:[\"'(].*)?$", re.M),
-    re.compile(r"<[a-zA-Z][^>]*?\s(?:href|src)\s*=\s*[\"']([^\"']+)[\"']"),    # <img src="b">
 ]
+HTML_TAG = re.compile(r"<[a-zA-Z](?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+HTML_LINK = re.compile(r"\s(href|src|srcset|poster)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))", re.I)
 
 
 def links(text):
     text = prose(text)
-    return [next(g for g in m.groups() if g is not None)
-            for pattern in LINKS for m in pattern.finditer(text)]
+    found = [next(g for g in m.groups() if g is not None)
+             for pattern in LINKS for m in pattern.finditer(text)]
+    for tag in HTML_TAG.finditer(text):
+        for m in HTML_LINK.finditer(tag.group()):
+            value = next(g for g in m.groups()[1:] if g is not None)
+            if m.group(1).lower() == "srcset":  # "a.png 1x, b.png 2x"
+                found += [part.split()[0] for part in re.split(r",\s+", value) if part.strip()]
+            else:
+                found.append(value)
+    return found
 
 
 def resolve(source, link):
@@ -212,24 +222,38 @@ def read_tree(url, folder):
     return git("-C", folder, "rev-parse", "HEAD").decode().strip(), files, read
 
 
-def failing(runs, pulls, branch, head):
-    """The newest run of each workflow at the default branch's head and each open PR's head."""
-    wanted = {p["head"]["sha"]: f"#{p['number']}" for p in pulls}
-    found, seen = [], set()
-    for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
-        if run["head_sha"] == head and run["head_branch"] == branch:
-            where = branch
-        elif run["head_sha"] in wanted:
-            where = wanted[run["head_sha"]]
-        else:
-            continue
-        key = (where, run["workflow_id"], run["event"])
-        if key in seen:
-            continue
-        seen.add(key)
-        if run["conclusion"] in FAILED:
-            found.append(f"{where}: {run['name']} {run['conclusion']} {run['html_url']}")
-    return found
+def ci(name, branch, head):
+    """(failed runs, what is not known) at the default branch's head and each open PR's head,
+    going by the newest finished run of each workflow."""
+    runs = get(f"/repos/{OWNER}/{name}/actions/runs?per_page=100")["workflow_runs"]
+    pulls = get_all(f"/repos/{OWNER}/{name}/pulls?state=open")
+    full = len(runs) >= 100  # older runs exist that this page leaves out
+    found, unread = [], []
+    for where, sha in [(branch, head)] + [(f"#{p['number']}", p["head"]["sha"]) for p in pulls]:
+        def here(run):
+            return run["head_sha"] == sha and (where != branch or run["head_branch"] == branch)
+
+        mine = [r for r in runs if here(r)]
+        if full and not mine:
+            try:
+                mine = [r for r in get(f"/repos/{OWNER}/{name}/actions/runs?head_sha={sha}"
+                                       "&per_page=100")["workflow_runs"] if here(r)]
+            except Unread as error:
+                unread.append(f"CI: {where}: {error}")
+        running, finished = set(), set()
+        for run in sorted(mine, key=lambda r: r["created_at"], reverse=True):
+            key = (run["workflow_id"], run["event"])
+            if key in finished:
+                continue
+            if run["conclusion"] is None:
+                if key not in running:
+                    unread.append(f"CI: {where} {run['name']} still running")
+                running.add(key)
+                continue
+            finished.add(key)
+            if run["conclusion"] in FAILED:
+                found.append(f"{where}: {run['name']} {run['conclusion']} {run['html_url']}")
+    return found, unread
 
 
 def audit(name, folder):
@@ -242,9 +266,7 @@ def audit(name, folder):
     except (Unread, subprocess.TimeoutExpired) as error:
         return commit, findings, [f"files: {error}"]
     try:
-        runs = get(f"/repos/{OWNER}/{name}/actions/runs?per_page=100")["workflow_runs"]
-        pulls = get_all(f"/repos/{OWNER}/{name}/pulls?state=open")
-        findings["failing CI"] = failing(runs, pulls, branch, commit)
+        findings["failing CI"], unread = ci(name, branch, commit)
     except Unread as error:
         unread.append(f"CI: {error}")
     return commit, findings, unread

@@ -41,6 +41,13 @@ class Docs(unittest.TestCase):
         self.assertEqual({"no.md", "no.png", "no.svg", "no.txt"},
                          {b.split(" -> ")[1] for b in found["broken link"]})
 
+    def test_broken_links_in_html(self):
+        text = ("<a href=no1.md>x</a> <video src='no2.mp4' poster=\"no3.png\"></video>\n"
+                "<source srcset=\"no4.png 1x, no5.png 2x\"> <img alt='src=ok' src=no6.png>\n")
+        self.assertEqual(["no1.md", "no2.mp4", "no3.png", "no4.png", "no5.png", "no6.png"],
+                         [b.split(" -> ")[1] for b in
+                          check(files={"docs/guide.md": text})["broken link"]])
+
     def test_wrong_letter_case_is_broken(self):
         self.assertEqual(["docs/guide.md -> readme.md"],
                          check(files={"docs/guide.md": "[a](readme.md)"})["broken link"])
@@ -88,18 +95,37 @@ def run(**changes):
 
 
 class CI(unittest.TestCase):
-    pulls = [{"number": 7, "head": {"sha": "p"}}]
-
-    def failing(self, *runs):
-        return audit.failing(list(runs), self.pulls, "main", "h")
+    def ci(self, *runs, by_sha=None):
+        """by_sha: what GitHub answers when asked for one commit's runs."""
+        def get(path):
+            if "/pulls" in path:
+                return [{"number": 7, "head": {"sha": "p"}}]
+            if "head_sha=" in path:
+                answer = by_sha[path.split("head_sha=")[1].split("&")[0]]
+                if isinstance(answer, Exception):
+                    raise answer
+                return {"workflow_runs": answer}
+            return {"workflow_runs": list(runs)}
+        with mock.patch.object(audit, "get", side_effect=get):
+            return audit.ci("sel", "main", "h")
 
     def test_main_and_open_pull_requests(self):
-        self.assertEqual(["main: CI failure u", "#7: CI timed_out u"], self.failing(
+        self.assertEqual((["main: CI failure u", "#7: CI timed_out u"], []), self.ci(
             run(), run(head_sha="p", head_branch="fix", conclusion="timed_out")))
 
     def test_old_commits_and_repaired_runs_are_left_out(self):
-        self.assertEqual([], self.failing(
+        self.assertEqual(([], []), self.ci(
             run(head_sha="old"), run(), run(created_at="2026-01-02", conclusion="success")))
+
+    def test_a_run_in_progress_is_unread_and_hides_no_earlier_failure(self):
+        going = run(created_at="2026-01-02", conclusion=None)
+        self.assertEqual(([], ["CI: main CI still running"]), self.ci(going))
+        self.assertEqual((["main: CI failure u"], ["CI: main CI still running"]), self.ci(going, run()))
+
+    def test_a_head_missing_from_a_full_page_is_asked_for_by_commit(self):
+        page = [run(head_sha="old")] * 100
+        self.assertEqual((["#7: CI failure u"], ["CI: main: offline"]), self.ci(
+            *page, by_sha={"h": audit.Unread("offline"), "p": [run(head_sha="p", head_branch="fix")]}))
 
 
 class Reading(unittest.TestCase):
@@ -131,8 +157,9 @@ class Reading(unittest.TestCase):
             self.assertEqual(2, audit.main())
 
     def test_no_credential_reaches_git_or_github(self):
-        self.assertEqual({"PATH", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT"},
+        self.assertEqual({"PATH", "HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT"},
                          set(audit.GIT_ENV))
+        self.assertEqual(os.devnull, audit.GIT_ENV["HOME"])
         with mock.patch.object(audit.urllib.request, "urlopen", side_effect=OSError) as sent:
             self.assertRaises(audit.Unread, audit.get, "/x")
         request = sent.call_args.args[0]

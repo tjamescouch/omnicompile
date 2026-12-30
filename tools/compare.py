@@ -456,7 +456,9 @@ class SelCompile:
 # --- sel2metal ----------------------------------------------------------------
 
 ANSWERS = {"stationary", "eigen", "saddle", "root"}     # sel2metal's own list
-ABSENT = re.compile(r"this build has no \w+ (?:execution )?backend|no \w+(?: or \w+)? (?:GPU|device|adapter)")
+# how sel2metal says that the hardware, or the build for it, is not here
+ABSENT = re.compile(r"this build has no \w+ (?:execution )?backend|GPU (?:device )?(?:is )?unavailable"
+                    r"|WebGPU is unavailable|no \w+(?: or \w+)? (?:GPU|device|adapter)")
 
 
 class Sel2Metal:
@@ -481,7 +483,7 @@ class Sel2Metal:
         self.ready = self.program.exists() and (not self.first or bool(shutil.which("node")))
         if self.ready and backend in GPU:       # ask once whether the hardware is here
             code, _, err, _ = self.call(Case("probe", "y = 1 + 1\n"), ["y"])
-            if code == 2 and ABSENT.search(err):
+            if code and ABSENT.search(err):
                 self.ready, self.missing = False, one_line(err).removeprefix("refused: ")
 
     def call(self, case, names, extra="", data=()):
@@ -520,7 +522,7 @@ class Sel2Metal:
         if code == 0:
             return self.parse(names, out, arrays)
         message = one_line(re.sub(r"^(refused|error): ", "", err.strip() or out.strip()))
-        if code == 2 and ABSENT.search(message):
+        if code and ABSENT.search(message):
             return Run(not_run=message)
         if len(names) > 1:
             run = Run()

@@ -290,6 +290,26 @@ class Reading(unittest.TestCase):
             self.assertIsNotNone(compare.draws(text), text)
         self.assertIsNone(compare.draws("k = rng(0)  -- seeds ~ N\nu = rngunit(k)\nf via newton"))
 
+    def test_missing_hardware_is_not_a_crash(self):
+        # what sel2metal prints, with the exit status it gives
+        for code, said in ((2, "refused: this build has no CUDA execution backend (build with CUDA=1)"),
+                           (2, "refused: this build has no Metal backend (it was made with PORTABLE=1)"),
+                           (1, "error: Requested metal-f32, but Metal GPU is unavailable in this "
+                               "process sandbox"),
+                           (1, "error: CUDA GPU device unavailable (unavailable (no CUDA device))"),
+                           (1, "error: WebGPU is unavailable (none: no WebGPU adapter)"),
+                           (1, "error: index out of range")):
+            with tempfile.TemporaryDirectory() as tmp:
+                program = pathlib.Path(tmp) / "sel2metal" / "build" / "sel2metal"
+                program.parent.mkdir(parents=True)
+                program.write_text(f"#!/bin/sh\necho '{said}' >&2\nexit {code}\n")
+                program.chmod(0o755)
+                run = compare.Sel2Metal(pathlib.Path(tmp), "metal-f32").run(Case("p", "y = 1\n"))
+            if "range" in said:
+                self.assertIsInstance(run.answers["y"], Crash)
+            else:
+                self.assertIn(said.split(": ", 1)[1], run.not_run)
+
     def test_definitions(self):
         d = compare.definitions("a = 1 -- b = 2\ng(x) = x\n  where c = 3\ns[0] = 1\ns[t: 1..3] = s[t-1]"
                                 "\nf = @ ||a - ?w||\nz = w + 1\nf via newton\n")
@@ -403,7 +423,8 @@ class RealCompilers(unittest.TestCase):
         self.addCleanup(setattr, compare.SelCompile, "emit", real)
         r, ran = self.lines(self.command)
         self.assertEqual([t for t, f in ran.items() if f.status == DIFFERENT], ["sel compile"])
-        self.assertEqual(r.why, ["sel compile is different"])
+        alone = ["no other target answered"] if len(ran) == 3 else []   # a cpu-only build
+        self.assertEqual(r.why, ["sel compile is different", *alone])
 
     def test_a_fault_in_one_backend_turns_that_target_alone(self):
         r, ran = self.lines(self.planted("metal-df64"))
@@ -414,7 +435,7 @@ class RealCompilers(unittest.TestCase):
     def test_a_fault_in_shared_code_makes_the_references_disagree(self):
         r, ran = self.lines(self.planted())
         self.assertIn("the references disagree", r.why)
-        self.assertNotIn(SAME, [f.status for t, f in r.lines.items() if t != "sel"])
+        self.assertNotIn(SAME, [f.status for f in r.lines.values()])
 
     def test_each_kind_of_answer_alone_shows_the_fault(self):
         faulty = self.planted()

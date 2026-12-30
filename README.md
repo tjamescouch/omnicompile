@@ -18,7 +18,7 @@
 ```mermaid
 flowchart LR
     S1["1. SPEC IT FIRST<br/>owl/product.md<br/>Checkable invariants"]
-    S2["2. TEST & FUZZ ON CPU<br/>sel + float64 Referees<br/>10k AST fuzz · FD < 1e-7<br/>ngspice · RDKit · MuJoCo · iverilog"]
+    S2["2. TEST & FUZZ ON CPU<br/>sel + float64 Referees<br/>10k AST fuzz · FD < 1e-7<br/>ngspice · RDKit · QuantLib · iverilog"]
     S3["3. SIMULATE ON GPU<br/>sel2metal + hf2sel<br/>Mac Metal (f32 / df64) & CUDA<br/>Cross-backend differential parity"]
     S4["4. PROVE IN SILICON<br/>sel2rtl -> Verilog-2005<br/>yosys + z3 SMT equivalence<br/>& infinite-horizon no-overflow"]
     S5["5. SHOW IN BROWSER<br/>WebGPU WGSL · WebGL2 · WebXR<br/>Zero-backend 60 FPS instruments<br/>ARIA DOM + phosphor telemetry"]
@@ -33,7 +33,7 @@ flowchart LR
 | Pillar / Stage | Mandate | Referees & Proof Tools |
 |----------------|---------|------------------------|
 | **1. Declarative Spec (`owl/`)** | Write what must be true before writing code | Zero broken links, zero orphans, honest `[partial]` / `[not-implemented]` tags |
-| **2. CPU & Differential Fuzzing** | Hammer randomized inputs against independent ground-truth engines | `10,000`-tree AST round-trip fuzzer, central finite differences (`< 1e-7`), `RDKit`, `ngspice`, `MuJoCo`, `QuantLib`, `iverilog`, planted-bug falsifiers |
+| **2. CPU & Differential Fuzzing** | Hammer randomized inputs against independent ground-truth engines | `10,000`-tree AST round-trip fuzzer, central finite differences (`< 1e-7`), `RDKit`, `ngspice`, `QuantLib`, `iverilog`, planted-bug falsifiers |
 | **3. Native GPU (`Metal` -> `CUDA`)** | Scale across thousands of parallel worlds with zero Python in the hot loop | Mac Metal (`f32` `simdgroup` + hardware-FMA `df64`) first, NVIDIA CUDA & Linux C++20 second; held to `suite.json` (`108` conformance + `34` adversarial cases) |
 | **4. Silicon & Formal Proof (`RTL`)** | Collapse latency to single clock cycles and prove safety for *all* inputs | [`sel2rtl`](https://github.com/tjamescouch/sel2rtl) -> Verilog-2005 + `yosys` SMT2 + **`z3` emitter equivalence & inductive infinite-horizon no-overflow proofs** |
 | **5. Web-Native Instruments** | Zero-backend 60 FPS visual proof in `< 1 s` on any device | **WebGPU WGSL**, WebGL2, Web Workers, Meta Quest WebXR, semantic ARIA DOM trees |

@@ -11,6 +11,8 @@ target priority order, repository hygiene, and branch protection rules across om
 
 ## repository and branch discipline
 
-- place a root `owl/product.md` specification in every public repository with zero broken relative links and zero orphan `.md` files
-- protect every public repository's default branch (`main`) against deletion and force-pushes
-- license every public repository under MIT (`LICENSE`) and lead every `README.md` with visual proof rather than prose walls
+the tags below cover the `22` public repositories created since `sel` (2026-12-14), and `owaveform`. [unclear: do these rules reach the older public repositories too? `15` of those `41` have no `owl/product.md` and `19` have no branch rules]
+
+- place a root `owl/product.md` specification in every public repository with zero broken relative links and zero orphan `.md` files under `owl/` [partial: `kindera` and `emergent-inference` have no spec, and only `orobotics` checks its links in CI]
+- protect every public repository's default branch (`main`) against deletion and force-pushes, by a ruleset on the default branch
+- license every public repository under MIT (`LICENSE`) and lead every `README.md` with visual proof rather than prose walls [partial: `pitchdark` and `emergent-inference` show no picture, and `hf2sel` leads with a diagram, not a result]

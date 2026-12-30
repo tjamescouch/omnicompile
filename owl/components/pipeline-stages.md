@@ -21,7 +21,8 @@ defines the five ordered stages, differential-fuzzing and formal-verification ga
 
 ## invariants
 
-- a project takes the stages in order, and stages 4 and 5 both follow stage 3 [unclear: must every project reach all five, or may it name the ones that do not apply? `omolecule`, `ofinance`, `owavefront` and `strataweave` emit no Verilog]
+- a project takes the stages in order, and stages 4 and 5 both follow stage 3
+- a project's `owl/` names each stage that does not apply to it, with a reason; a stage it does not name is required [partial: `omolecule`, `ofinance`, `owavefront` and `strataweave` emit no Verilog and do not name stage 4 as inapplicable]
 - mathematical models and constitutive laws are authored once in `.sel`; partial derivatives are never hand-written in C++, Metal, CUDA, WGSL, JS, or Verilog [partial: no CI job enforces this across a project; `orobotics` alone looks, for one function name]
 - differential fuzzing is required wherever an analytical, cross-backend, or external oracle exists; formal SMT or inductive proof is required wherever state transitions and word bounds are decidable [partial: across backends, CI fuzzes only the verdicts of `200` programs on two CPU builds, Linux and WASM; no random program is compared between Metal, CUDA and WGSL]
 - no stage is complete until both its automated referee and its planted-bug falsifier run green in CI: the referee passes, and the same referee fails on the planted bug [partial: `sel2metal` and `sel2rtl` plant bugs in CI; `omolecule`, `ospice`, `owavefront`, `owaveform`, `ologic`, `orobotics` and `ofinance` plant none, and `owavefront`'s tests do not run in CI]

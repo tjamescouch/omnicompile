@@ -9,7 +9,7 @@ adaptive standing order that audits omnicompiled repositories for CI regressions
 
 ## capabilities
 
-- scan CI check rollups, `owl/` gap tags, and differential test suites (`suite.json`, `RDKit`, `ngspice`, `MuJoCo`, `QuantLib`, `iverilog`) continuously when capacity is available [unclear: how stale may a scan be? nothing schedules one]
+- scan CI check rollups, `owl/` gap tags, and differential test suites (`suite.json`, `RDKit`, `ngspice`, `MuJoCo`, `QuantLib`, `iverilog`) continuously when capacity is available; a scan older than `7` days is stale [not-implemented: nothing schedules or dates a scan, and the `7` days is a proposed figure]
 - route core compiler, symbolic-AD, solver KKT/VJP, and formal-verification work (`sel`, `sel2metal`, `sel2rtl`, `hf2sel`) to high-reasoning tiers (`Gemini Carbon (High)`), while routing leaf workbench UI, ARIA/CSS, docs, and isolated preset polish to fast tiers (`Gemini Hydrogen` / `Gemini Neon`)
 - verify open PRs, branch state, and recent commit timestamps before modifying any repository so parallel agents never collide on a shared worktree or branch
 - track cross-cutting compiler spine backlog items until closed upstream (such as extending `sel2metal --target wgsl --plan` to lower `Scan` recurrences and selection optimizer loops natively so downstream WebGPU instruments need zero custom JS time-loop wrappers) [not-implemented: `--plan` refuses by name any target that holds a recurrence or has unknowns to solve for]

@@ -62,6 +62,7 @@ Omnicompilation ships **zero runtime**: the `.sel` equation is Differentiable Ma
 - [`owl/product.md`](owl/product.md) — system overview
 - [`owl/components/pipeline-stages.md`](owl/components/pipeline-stages.md) — 5-stage omnicompilation, differential fuzzing, and formal verification gates
 - [`owl/components/standing-defect-patrol.md`](owl/components/standing-defect-patrol.md) — adaptive Carbon / Hydrogen / Neon defect-triage standing order
+- [`owl/behaviors/compare-targets.md`](owl/behaviors/compare-targets.md) — compile one program for every target and check that the answers match (specified, not built yet)
 - [`owl/constraints.md`](owl/constraints.md) — target priority, MIT licensing, branch protection, and visual README rules
 
 ## Audit

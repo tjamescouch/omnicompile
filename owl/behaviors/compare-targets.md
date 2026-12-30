@@ -6,34 +6,35 @@ compiles one `.sel` program for every target, runs each build on the same inputs
 
 ## flow
 
-1. a person or CI names a `.sel` program with its data and seed, or asks for a number of random programs from a seed.
-2. the program is built for each target: the `sel` interpreter, `sel compile`, `sel2metal` on cpu, WebAssembly, Metal (`f32`, `df64`), CUDA and WebGPU, and `sel2rtl` Verilog.
-3. every build runs on the same inputs and the same random numbers; Verilog takes them rounded to its fixed-point format.
-4. two float64 answers from separate code, the `sel` interpreter and `sel2metal` on cpu, are compared first. they are the reference only if they agree with each other.
-5. each other answer is compared with the reference:
+1. a person or CI names a `.sel` program with its data, its seed and, for Verilog, a sidecar whose error bound a person set; or asks for a number of random programs from a seed.
+2. the program is built for each target: the `sel` interpreter; `sel compile`; `sel2metal` on cpu, WebAssembly, `metal-f32`, `metal-df64`, `cuda-f64`, `cuda-df64`, `cuda-f32`, `cuda-tc` and `webgpu-f32`; and `sel2rtl` Verilog.
+3. every build runs on the same inputs, except that Verilog takes them rounded to its fixed-point format. `rng`, `rngstep` and `rngunit` give the same bits everywhere; any other random draw, and any random starting point, is supplied as data.
+4. the two references, the `sel` interpreter and `sel2metal` on cpu, are compared first. their parsers, derivatives and solvers were written separately. their certification rules were not, so agreeing on a verdict is weaker evidence than agreeing on a value.
+5. each other answer is compared with the references:
    - **computed values and gradients**: every element, within the target's tolerance
-   - **solved answers**: the verdict, the objective and every constraint; the solution itself only where it is known to be the only one, since two right answers may differ
-   - **Verilog**: within the error bound its sidecar states, and bit for bit the same in every simulator that runs it
+   - **solved answers**: the verdict, and then the target's own solution put into the reference, which must find the objective the target reported and every constraint met. a certified solution with another objective is an `other minimum`: it is listed, and fails only if the program says its minimum is unique
+   - **Verilog**: within the error bound in its sidecar, and bit for bit the same in every simulator that runs it
 6. a random program whose answers disagree is cut down to a smaller one that still disagrees, and is printed with its seed.
-7. the report gives one line per target: `same`, `different`, `refused` or `not run`. `different` names the first value that disagrees, both numbers and the tolerance; `refused` and `not run` give the reason.
-8. the command exits `0` only if at least two targets answered and none is `different`.
+7. the report gives one line per target: `same`, `other minimum`, `different`, `refused` or `not run`. `different` names the first value that disagrees, both numbers and the tolerance; `refused` and `not run` give the reason.
+8. the command exits `0` only if both references answered and agree, at least one other target answered, and none is `different`. a disagreement already listed by case, target and reason does not fail; a listed one that now agrees does, so that the list stays true.
 
 ## failure modes
 
-- the two reference answers disagree: the report says so and names both, and no target is called `same`.
-- a target cannot express the program: it is `refused`, naming the construct. a refusal is never counted as agreement.
+- the two references disagree: the command fails, naming both answers, and calls no target `same`.
+- one reference refuses the program: the targets are compared with the other and marked `one reference`, and the command does not exit `0`. if both refuse, nothing is compared, and it fails.
+- a target cannot express the program, or Verilog has no sidecar: it is `refused`, naming what is missing. a refusal is never counted as agreement.
 - the hardware or tool is missing, such as an NVIDIA GPU: the target is `not run`. a caller can require a target, and then `not run` fails.
-- one target certifies an answer that the reference rejects, or the other way round: `different`, however close the numbers are.
+- one target certifies an answer that the references reject, or the other way round: `different`, however close the numbers are.
 - a value overflows or is not a number on one target only: `different`.
 - every target agrees on a wrong answer: this check cannot see it, so it never replaces the outside referees, such as `ngspice` and `QuantLib`, or a proof.
 
 ## tolerances
 
-- each compiler's own `owl/` states its tolerances: `sel2metal` in its constraints, and `sel2rtl` in each program's sidecar. this check reads them and sets none of its own.
-- a program that magnifies small differences, such as a chaotic one, may state a wider tolerance with its reason. the report prints it.
-- a tolerance is never widened to turn a `different` into a `same`.
+- the compilers' own specs state them, and this check reads them: `sel2metal`'s constraints for its GPU targets, `sel compile`'s component, and `float_check.max_error` in each Verilog sidecar.
+- where no spec states one, a value agrees within a share of `max(1, |reference|)`: `1e-10` for values and gradients between the two references and on WebAssembly, and `1e-7` for float64 objectives. a GPU's objectives use the tolerance of its values. these are proposed figures.
+- a program that magnifies small differences, such as a chaotic one, may state a wider tolerance with its reason, never to hide a disagreement. the report prints it.
 
 ## proving the check works
 
-- a bug planted in any one target turns that target, and no other, to `different`.
-- CI runs it on every change to `sel`, `sel2metal` or `sel2rtl`: all shared conformance cases, and at least `200` random programs from a printed seed. `200` is a proposed figure, the size of today's `certfuzz` run.
+- a bug planted in one target's own emitter or runtime turns only that target `different`. one planted in code that targets share turns every target that uses it `different`, or makes the references disagree.
+- CI runs all shared conformance cases and at least `200` random programs from a printed seed, covering values, gradients, recurrences and solves, on every change to `sel`, `sel2metal` or `sel2rtl`. CUDA is `not run` there. `200` is a proposed figure, the size of today's `certfuzz` run, which covers solves only.

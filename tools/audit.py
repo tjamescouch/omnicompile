@@ -32,6 +32,9 @@ OWNER = "tjamescouch"
 SINCE = "2026-12-14"
 ALSO = {"exactus"}
 
+# Agent tools open these by name, so nothing needs to link to them.
+OPENED_BY_NAME = {"AGENTS.md", "CLAUDE.md"}
+
 FAILED = {"failure", "timed_out", "startup_failure"}
 # A link such as ../../issues in a root file leaves the tree but works on github.com.
 GITHUB_PAGES = {"actions", "commits", "discussions", "issues", "pulls", "releases", "wiki"}
@@ -141,7 +144,7 @@ def check_docs(files, read):
     # A spec file must be linked from the spec itself; any other page, from there or the README.
     spec = reachable(["owl/product.md"], within="owl/")
     anywhere = reachable(["owl/product.md", "README.md"])
-    orphans = [p for p in pages if p not in ("README.md", "owl/product.md")
+    orphans = [p for p in pages if p not in {"README.md", "owl/product.md"} | OPENED_BY_NAME
                and p not in (spec if p.startswith("owl/") else anywhere)]
     missing = [] if "owl/product.md" in files else ["owl/product.md"]
     return {"missing spec": missing, "broken link": sorted(set(broken)),

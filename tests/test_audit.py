@@ -60,6 +60,11 @@ class Docs(unittest.TestCase):
     def test_orphan(self):
         self.assertEqual(["docs/lost.md"], check(files={"docs/lost.md": ""})["orphan"])
 
+    def test_only_root_agent_files_need_no_link(self):
+        found = check(files={"AGENTS.md": "", "CLAUDE.md": "", "docs/AGENTS.md": "",
+                             "docs/CLAUDE.md": "", "NOTES.md": ""})
+        self.assertEqual(["NOTES.md", "docs/AGENTS.md", "docs/CLAUDE.md"], found["orphan"])
+
     def test_orphans_that_link_to_each_other_are_still_orphans(self):
         found = check(files={"x.md": "[y](y.md)", "y.md": "[x](x.md)"})
         self.assertEqual(["x.md", "y.md"], found["orphan"])

@@ -13,16 +13,18 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tools"))
 import compare
-from compare import (DIFFERENT, NOT_RUN, OTHER, REFUSED, SAME, Case, Crash, Refusal, Run, Solve,
-                     Usage, Value)
+from compare import (DIFFERENT, NO_ANSWER, NOT_RUN, OTHER, REFUSED, SAME, Case, Crash, Refusal,
+                     Run, Solve, Usage, Value)
 
 # --- one problem, solved here -------------------------------------------------
 #
@@ -91,6 +93,18 @@ def ask(*targets, source=SOURCE, refs=None, known=(), require=(), **more):
     return c.lines, why, c
 
 
+class Command(compare.Command):
+    """compare.Command over stand-ins."""
+
+    def __init__(self, references, targets):
+        self.references, self.targets, self.tolerances = references, targets, Limits()
+        self.known, self.required = [], set()
+
+    def knows(self, known):
+        self.known = known
+        return self
+
+
 class Rules(unittest.TestCase):
     def one(self, status, words="", source=SOURCE, name="metal-df64", **planted):
         """The planted build is `status`; a correct one beside it is still `same`."""
@@ -136,10 +150,42 @@ class Rules(unittest.TestCase):
         self.assertIn("the reference reports no answer", lines["metal-df64"].detail)
         self.assertTrue(why)
 
-    def test_where_none_has_an_answer_only_the_verdicts_are_compared(self):
+    def test_a_solve_none_could_do_is_named_and_so_is_what_rests_on_it(self):
         none = lambda n, x: Build(n, f=solved(x, verdict=False), y=Value(np.array(2 * x)))
         lines, why, _ = ask(none("metal-df64", 3.0), refs=[none("sel", 1.0), none("cpu", 2.0)])
-        self.assertEqual((lines["metal-df64"].status, why), (SAME, []))
+        self.assertEqual(why, [])               # v was answered
+        for line in lines.values():
+            self.assertEqual(line.status, SAME)
+            self.assertIn("1 answer, tolerance", line.detail)
+            self.assertIn("no answer: f", line.detail)
+            self.assertIn("not compared: y (rests on f)", line.detail)
+
+    def test_a_case_in_which_nothing_was_answered_fails(self):
+        source = SOURCE.replace("v = [1, 2]\n", "")
+        none = lambda n: Build(n, f=solved(1.0, verdict=False))
+        some = lambda **k: ask(none("metal-df64"), refs=[none("sel"), none("cpu")], source=source, **k)
+        lines, why, c = some()
+        self.assertEqual({f.status for f in lines.values()}, {NO_ANSWER})
+        self.assertEqual(why, ["nothing was answered"])
+        self.assertFalse(c.answered())
+        known = [("prog.sel", "all", "nothing was answered", "it has no minimum")]
+        _, why, c = some(known=known)
+        self.assertEqual((why, c.used), ([], set(known)))
+
+    def test_a_certified_solve_must_give_its_whole_solution(self):
+        low = objective(LOW)
+        for point in ({}, None, {"zz": np.array(LOW)}, {"x": np.array(np.nan)}, {"x": np.zeros(0)},
+                      {"x": np.array([LOW, LOW])}):
+            self.one(DIFFERENT, "solution", f=Solve(True, point, low))
+        d = self.one(DIFFERENT, "solution", f=Solve(True, {}, low), y=Value(np.array(99.0)))
+        self.assertIn("not compared: y (rests on f)", d)
+
+    def test_a_same_line_shows_its_tolerance(self):
+        self.assertIn("3 answers, tolerance 1e-10, 1e-07 for f", self.one(SAME))
+        lines, _, _ = ask(Build("metal-f32"))
+        for name, limit in (("sel", "1e-10"), ("cpu", "1e-10"), ("metal-f32", "0.0002")):
+            self.assertEqual(lines[name].status, SAME)
+            self.assertIn(f"tolerance {limit}", lines[name].detail)
 
     def test_an_objective_that_is_not_the_one_at_its_solution(self):
         self.one(DIFFERENT, "in the reference at its solution",
@@ -206,6 +252,12 @@ class Counting(unittest.TestCase):
         self.assertEqual(ask(no, Build("metal-df64"), require=["cuda-f64"])[1],
                          ["cuda-f64 is required and did not run"])
 
+    def test_a_required_target_must_not_refuse(self):
+        no = Build("metal-f32", v=Refusal("no lists here"))
+        self.assertEqual(ask(no, Build("metal-df64"))[1], [])
+        why = ask(no, Build("metal-df64"), require=["metal-f32"])[1]
+        self.assertEqual(why, ["metal-f32 is required and refused: v: no lists here"])
+
     def test_references_that_disagree(self):
         cpu = Build("cpu", v=Value(np.array([1.0, 2.5])))
         lines, why, _ = ask(Build("metal-df64"), refs=[Build("sel"), cpu])
@@ -233,9 +285,9 @@ class Counting(unittest.TestCase):
         self.assertEqual(lines["metal-df64"].status, SAME)
         self.assertIn("one reference", lines["metal-df64"].detail)
         self.assertTrue(why)
-        known = [("prog.sel", "cpu", "no such builtin")]
+        known = [("prog.sel", "cpu", "no such builtin", "cpu lacks it")]
         self.assertEqual(ask(Build("metal-df64"), refs=[Build("sel"), cpu], known=known)[1], [])
-        other = [("prog.sel", "cpu", "another reason")]
+        other = [("prog.sel", "cpu", "another reason", "cpu lacks it")]
         self.assertTrue(ask(Build("metal-df64"), refs=[Build("sel"), cpu], known=other)[1])
 
     def test_one_definition_that_both_references_refuse(self):
@@ -263,14 +315,64 @@ class Counting(unittest.TestCase):
         self.assertEqual(why, ["metal-df64 does not refuse it, and every target should"])
 
     def test_a_listed_disagreement_passes_until_it_agrees(self):
-        known = [("prog.sel", "metal-f32", "v[1]")]
+        known = [("prog.sel", "metal-f32", "v[1]", "a planted fault")]
         bad = Build("metal-f32", v=Value(np.array([1.0, 3.0])))
         _, why, c = ask(bad, Build("metal-df64"), known=known)
         self.assertEqual((why, c.used), ([], set(known)))
         _, why, c = ask(Build("metal-f32"), Build("metal-df64"), known=known)
-        self.assertEqual(c.used, set())             # so `main` fails it as stale
+        self.assertEqual(c.used, set())             # so `main` fails it as gone
         _, why, _ = ask(Build("metal-f32", v=Value(np.array([4.0, 2.0]))), known=known)
         self.assertTrue(why)                        # another fault is not the listed one
+
+    def test_a_listed_difference_hides_no_other(self):
+        row = lambda reason: ("prog.sel", "metal-f32", reason, "a planted fault")
+        bad = Build("metal-f32", v=Value(np.array([1.0, 3.0])), f=solved(LOW, report=9.0),
+                    y=Value(np.array(1e6)))
+        go = lambda *known: ask(bad, Build("metal-df64"), known=list(known))
+        lines, why, _ = go(row("v[1]"))
+        self.assertEqual(len(lines["metal-f32"].parts), 3)
+        self.assertIn("not listed: f: objective 9", why[0])
+        self.assertTrue(go(row("v[1]"), row("f: objective"))[1])
+        self.assertEqual(go(row("v[1]"), row("f: objective"), row("y = 1000000"))[1], [])
+        self.assertTrue(any("fits 3 differences" in w for w in go(row("tolerance"))[1]))
+
+    def test_a_listed_element_hides_no_other_element(self):
+        row = lambda reason: ("prog.sel", "metal-f32", reason, "a planted fault")
+        bad = Build("metal-f32", v=Value(np.array([4.0, 3.0])))
+        go = lambda reason: ask(bad, Build("metal-df64"), known=[row(reason)])[1]
+        self.assertTrue(go("v[0]"))
+        self.assertEqual(go("v: 2 of 2 elements differ"), [])
+
+    def test_a_listed_disagreement_of_the_references_judges_nothing(self):
+        cpu = Build("cpu", v=Value(np.array([1.0, 2.5])))
+        known = [("prog.sel", "cpu", "v[1]", "a planted fault")]
+        _, why, _ = ask(Build("metal-df64"), refs=[Build("sel"), cpu], known=known)
+        self.assertEqual(why, ["no other target answered"])
+
+    def test_verilog(self):
+        class Chip(Build):
+            def run(self, case):
+                return Run({"v": Value(self.planted["out"])}, where="Icarus")
+        go = lambda out, bound=1e-3: ask(Chip("verilog", out=np.array(out)), sidecar={
+            "float_check": {"max_error": bound}})[0]["verilog"]
+        self.assertEqual(go([1.0, 2.0005]).status, SAME)
+        self.assertIn("tolerance 0.001 absolute", go([1.0, 2.0005]).detail)
+        self.assertIn("not compared: f (not in the Verilog)", go([1.0, 2.0005]).detail)
+        self.assertEqual(go([1.0, 2.002]).status, DIFFERENT)    # a bound ten times looser takes it
+        for out in ([], [1.0], [1.0, 2.0, 3.0]):
+            self.assertEqual(go(out).status, DIFFERENT, out)
+            self.assertIn("shape", go(out).detail)
+        # sel2rtl clocks on for as long as it is fed: those steps, and only those, are left out
+        for due, status in ((3, SAME), (2, DIFFERENT)):
+            class Longer(Build):
+                def run(self, case):
+                    return Run({"v": Value(np.array([1.0, 2.0, 3.0]), due=due)}, where="Icarus")
+            lines, _, c = ask(Longer("verilog"), sidecar={"float_check": {"max_error": 1e-3}})
+            self.assertEqual(lines["verilog"].status, status)
+            self.assertEqual(bool(c.notes), status == SAME)
+        for bound in (float("inf"), float("nan"), 0.0, -1.0, "wide", None):
+            with self.assertRaises(Usage):
+                go([1.0, 2.0], bound)
 
 
 class Reading(unittest.TestCase):
@@ -280,7 +382,8 @@ class Reading(unittest.TestCase):
         lines, why, c = ask(far, source=said)
         self.assertEqual((lines["metal-df64"].status, why), (SAME, []))
         self.assertEqual(c.notes, ["the program states tolerance 0.001 for v: v is chaotic"])
-        for bad in ("tolerance v 1e-3", "unique nothing", "tolerance v wide because x", "uniqe f"):
+        for bad in ("tolerance v 1e-3", "unique nothing", "tolerance v wide because x", "uniqe f",
+                    *(f"tolerance v {x} because x" for x in ("inf", "nan", "0", "-1e-3"))):
             with self.assertRaises(Usage):
                 Case("p", f"-- compare: {bad}\n" + SOURCE)
 
@@ -309,6 +412,158 @@ class Reading(unittest.TestCase):
                 self.assertIsInstance(run.answers["y"], Crash)
             else:
                 self.assertIn(said.split(": ", 1)[1], run.not_run)
+
+    def test_only_the_start_up_check_can_say_the_hardware_is_missing(self):
+        # the probe passes; the program then fails with the same words
+        for code in (1, 134):
+            target = self.fake(f"""case "$(cat $2)" in 'y = 1 + 1') echo 'y = 2'; exit 0;; esac
+echo 'error: assertion failed: no Metal device memory left' >&2; exit {code}""")
+            run = target.run(Case("p", "y = 1\n"))
+            self.assertIsNone(run.not_run)
+            self.assertIsInstance(run.answers["y"], Crash)
+
+    def fake(self, script, backend="metal-f32", **more):
+        """A sel2metal command that is this shell script."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        program = pathlib.Path(tmp.name) / "sel2metal" / "build" / "sel2metal"
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\n" + script + "\n")
+        program.chmod(0o755)
+        return compare.Sel2Metal(pathlib.Path(tmp.name), backend, **more)
+
+    def judged(self, target, source=SOURCE):
+        return ask(target, Build("cpu-wasm-f64"), source=source)[0][target.name]
+
+    def test_exit_0_with_no_answer_is_a_crash(self):
+        for script in ("exit 0", "echo 'f (argmin):'"):
+            line = self.judged(self.fake(script))
+            self.assertEqual(line.status, DIFFERENT)
+            self.assertIn("printed no ", line.detail)
+
+    def test_a_run_that_does_not_end_is_different(self):
+        self.addCleanup(setattr, compare, "SECONDS", compare.SECONDS)
+        compare.SECONDS = 0.5
+        line = self.judged(self.fake("exec sleep 30"))
+        self.assertEqual(line.status, DIFFERENT)
+        self.assertIn("gave no answer in 0.5 s", line.detail)
+
+    def test_the_backend_that_ran_is_the_one_asked_for(self):
+        says = lambda what: "printf 'y = 2\\n  witness: {%s status: evaluated}\\n'" % what
+        program = Case("p", "y = 1 + 1\n")
+        for backend, said, right in (
+                ("metal-f32", "metal-f32 (Apple M3)", True), ("metal-f32", "cpu-accelerate-f64", False),
+                ("metal-f32", "metal-df64 (Apple M3)", False), ("cpu", "cpu-openblas-f64", True),
+                ("cpu", "cpu-wasm-f64", False), ("cpu", "metal-f32", False)):
+            run = self.fake(says(f"backend: {said},"), backend).parse(
+                ["y"], f"y = 2\n  witness: {{backend: {said}, status: evaluated}}\n",
+                {"y": np.array(2.0)})
+            self.assertEqual(run.where, said)
+            self.assertIsInstance(run.answers["y"], Value if right else Crash, (backend, said))
+            if not right:
+                self.assertIn(f"asked for {backend}", run.answers["y"].reason)
+        run = self.fake("exit 0").parse(["y"], "y = 2\n", {"y": np.array(2.0)})
+        self.assertIsInstance(run.answers["y"], Value)
+        self.assertIn("assumed", run.where)
+
+    def test_a_build_older_than_its_sources_does_not_run(self):
+        for allow in (False, True):
+            target = self.fake("exit 0")
+            folder = target.program.parent.parent
+            (folder / "src").mkdir()
+            for name, age in (("lower.cpp", 10), ("unused.cpp", 10), ("lower.hpp", -10)):
+                (folder / "src" / name).write_text("")
+                at = target.program.stat().st_mtime - age
+                os.utime(folder / "src" / name, (at, at))
+            root, d = folder.parent, target.program.parent / "lower.d"
+            d.with_suffix(".o").write_text("")
+            d.write_text("build/lower.o: /usr/include/x.h \\\n src/lower.cpp\n")
+            self.assertEqual(compare.stale_builds(root), [])        # lower.hpp is not part of it
+            d.write_text("build/lower.o: src/lower.cpp src/lower.hpp\nsrc/lower.hpp:\n")
+            self.assertIn("older than src/lower.hpp", compare.stale_builds(root)[0])
+            target = compare.Sel2Metal(root, "cpu", allow_stale=allow)
+            lines, why, _ = ask(Build("metal-df64"), refs=[Build("sel"), target])
+            if allow:
+                self.assertEqual(lines["cpu"].status, DIFFERENT)    # it ran, and printed nothing
+                self.assertIn("a stale build", target.run(Case("p", "y = 1\n")).where)
+            else:
+                self.assertEqual(lines["cpu"].status, NOT_RUN)
+                self.assertTrue(any("older than src/lower.hpp" in w and "--allow-stale" in w
+                                    for w in why), why)
+            d.unlink()                                  # with no record, every source counts
+            self.assertIn("older than", compare.stale_builds(root)[0])
+
+    def test_a_stale_target_fails_and_cannot_be_listed(self):
+        t = Build("metal-f32", not_run="build/sel2metal is older than src/a.cpp")
+        t.stale = "build/sel2metal is older than src/a.cpp"
+        known = [("prog.sel", "metal-f32", "older", "x")]
+        self.assertEqual(ask(t, Build("metal-df64"), known=known)[1], [t.stale])
+
+    def test_each_checkout_is_named_with_its_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / "sel"
+            repo.mkdir()
+            git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c",
+                                             "user.email=t@example.com", *a], check=True,
+                                            capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            (repo / "a").write_text("1")
+            git("add", "a")
+            git("commit", "-q", "-m", "one")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(compare.checkout(repo), f"sel {head[:12]}")
+            (repo / "a").write_text("2")
+            self.assertEqual(compare.checkout(repo), f"sel {head[:12]} with uncommitted changes")
+            (repo / "sel2metal").mkdir()        # inside another repository, not one itself
+            self.assertEqual(compare.checkout(repo / "sel2metal"), "sel2metal, commit unknown")
+
+    def test_the_known_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = pathlib.Path(tmp) / "known"
+            f.write_text("# c\n\na/b | all | nothing was answered | no root\n")
+            self.assertEqual(compare.read_known(f), [("a/b", "all", "nothing was answered", "no root")])
+            for bad in ("a | cpu | b", "a | vax | b | c", "a | cpu |  | c"):
+                f.write_text(bad + "\n")
+                with self.assertRaises(Usage):
+                    compare.read_known(f)
+        self.assertTrue(compare.read_known(compare.REPO / "tools" / "known-conformance.txt"))
+
+    def test_the_whole_report(self):
+        # main, over stand-ins: what it prints last, and its exit status
+        none = lambda n: Build(n, f=solved(1.0, verdict=False))
+        listed = "p.sel | all | nothing was answered | it has no minimum\n"
+        gone = "p.sel | metal-df64 | v[1] | a planted fault\n"
+        off = "p.sel | cuda-f64 | v[1] | a planted fault\n"
+        wide = "-- compare: tolerance v 1e-3 because v is chaotic\n"
+        alone = SOURCE.replace("v = [1, 2]\n", "")
+        for builds, source, known, code, last in (
+                (Build, SOURCE, "", 0, "PASS"), (none, alone, "", 1, "FAIL"),
+                (none, alone, listed, 0, "NO ANSWER, as listed"), (Build, SOURCE, gone, 1, "FAIL"),
+                (Build, SOURCE, off, 0, "PASS"), (Build, wide + SOURCE, "", 0, "PASS")):
+            made = Command([builds("sel"), builds("cpu")],
+                           [builds("metal-df64"), Build("cuda-f64", not_run="no GPU")]
+                           + [Build(t, not_run="not here") for t in compare.TARGETS
+                              if t not in ("metal-df64", "cuda-f64")])
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = pathlib.Path(tmp)
+                (tmp / "p.sel").write_text(source)
+                (tmp / "known").write_text(known)
+                (tmp / "suite.json").write_text(json.dumps({"cases": [
+                    {"id": "p.sel", "source": source, "checks": []}] * 2}))
+                for what in ([str(tmp / "p.sel")], ["--suite", str(tmp / "suite.json")]):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), mock.patch.object(
+                            compare, "Command", lambda home, known, *_: made.knows(known)):
+                        got = compare.main([*what, "--known", str(tmp / "known"),
+                                            "--compilers", str(tmp)])
+                    text = out.getvalue()
+                    self.assertEqual((got, text.splitlines()[-1]), (code, last), text)
+                    self.assertIn("commit unknown", text)
+                    self.assertIn("share of max(1, |reference|), so a value much smaller", text)
+                    if source.startswith("--"):
+                        self.assertIn("states tolerance 0.001 for v: v is chaotic", text)
+                    if known == off:
+                        self.assertIn("listed, but not checked", text)
 
     def test_definitions(self):
         d = compare.definitions("a = 1 -- b = 2\ng(x) = x\n  where c = 3\ns[0] = 1\ns[t: 1..3] = s[t-1]"
@@ -350,7 +605,7 @@ class Reading(unittest.TestCase):
         self.assertLess(len(less.source), len(case.source) / 2)
 
     def test_exit_status(self):
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(compare.main([]), 2)
             self.assertEqual(compare.main(["no-such.sel"]), 2)
             self.assertEqual(compare.main(["--random", "0"]), 2)
@@ -411,6 +666,44 @@ class RealCompilers(unittest.TestCase):
         fake.chmod(0o755)
         return compare.Command(root)
 
+    def changed_sel(self, file, more):
+        """Every compiler as it is, but for these lines at the end of one of sel's files."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        for d in ("sel2metal", "sel2rtl"):
+            (root / d).symlink_to(HOME / d)
+        shutil.copytree(HOME / "sel" / "src", root / "sel" / "src",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (root / "sel" / "owl").symlink_to(HOME / "sel" / "owl")
+        with open(root / "sel" / "src" / "sel" / file, "a") as f:
+            f.write(more)
+        return compare.Command(root)
+
+    def test_sel_and_its_modules_have_a_time_limit(self):
+        # each stops in a loop that no Python signal handler could interrupt either
+        hang = "while True: pass"
+        self.addCleanup(setattr, compare, "SECONDS", compare.SECONDS)
+        for file, at, name in (("compiler.py", "def compile_source(*a, **k):", "sel compile"),
+                               ("program.py", "def _hang(*a, **k):", "sel")):
+            more = f"\n{at}\n    {hang}\n" + ("Program.eval = _hang\n" if name == "sel" else "")
+            command = self.changed_sel(file, more)
+            command.references[0].apart.start()
+            compare.SECONDS = 5
+            r, _ = self.lines(command, "y = 1 + 1\n")
+            compare.SECONDS = 300
+            self.assertEqual(r.lines[name].status, DIFFERENT, name)
+            self.assertIn("gave no answer in 5 s", r.lines[name].detail)
+            self.assertTrue(r.why)
+
+    def test_a_solve_no_target_can_do(self):
+        r, _ = self.lines(self.command, "f = @[x: R] x\ny = 2 f\nr = exp(f)\n")
+        self.assertEqual(r.why, ["nothing was answered"])
+        for name in ("sel", "cpu", "sel compile"):
+            self.assertEqual(r.lines[name].status, NO_ANSWER)
+            self.assertIn("no answer: f", r.lines[name].detail)
+            self.assertIn("y (rests on f), r (rests on f)", r.lines[name].detail)
+
     def test_correct_builds_agree(self):
         r, ran = self.lines(self.command)
         self.assertEqual({t: f.status for t, f in ran.items()}, {t: SAME for t in ran}, r.lines)
@@ -418,10 +711,11 @@ class RealCompilers(unittest.TestCase):
         self.assertEqual(r.why, [])
 
     def test_a_fault_in_one_emitter_turns_that_target_alone(self):
-        real = compare.SelCompile.emit
-        compare.SelCompile.emit = lambda s, c: real(s, c).replace("jnp.sin(", "jnp.tanh(")
-        self.addCleanup(setattr, compare.SelCompile, "emit", real)
-        r, ran = self.lines(self.command)
+        r, ran = self.lines(self.changed_sel("compiler.py", """
+_real = compile_source
+def compile_source(*a, **k):
+    return _real(*a, **k).replace("jnp.sin(", "jnp.tanh(")
+"""))
         self.assertEqual([t for t, f in ran.items() if f.status == DIFFERENT], ["sel compile"])
         alone = ["no other target answered"] if len(ran) == 3 else []   # a cpu-only build
         self.assertEqual(r.why, ["sel compile is different", *alone])
@@ -497,6 +791,20 @@ class RealCompilers(unittest.TestCase):
     def test_verilog_outside_its_error_bound(self):
         r = self.verilog(bound=1e-5)
         self.assertEqual(r.why, ["verilog is different"])
+
+    def test_verilog_that_stops_early(self):
+        real = compare.np.load
+
+        def short(path, *a, **k):
+            z = real(path, *a, **k)
+            if not str(path).endswith("_traces.npz"):
+                return z
+            return contextlib.nullcontext(type("Z", (dict,), {"files": property(list)})(
+                {k: v if k == "_meta" else v[:-1] for k, v in z.items()}))
+        with mock.patch.object(compare.np, "load", short):
+            r = self.verilog()
+        self.assertEqual(r.why, ["verilog is different"])
+        self.assertIn("steps", r.lines["verilog"].detail)
 
     def test_verilog_with_no_sidecar_is_refused(self):
         r, _ = self.lines(self.command, "y = 1 + 1\n")

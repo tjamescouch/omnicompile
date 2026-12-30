@@ -1695,8 +1695,9 @@ class Report:
     def print(self, brief):
         """All of it, or only what is not `same`."""
         odd = {t for t, f in self.lines.items() if f.status in (OTHER, DIFFERENT)
-               or f.unanswered or f.skipped or (self.why and t in REFERENCES and f.status != SAME)}
-        if brief and not odd and not self.why and not self.notes:
+               or f.unanswered or f.skipped or t in {k[1] for k in self.used}
+               or (self.why and t in REFERENCES and f.status != SAME)}
+        if brief and not odd and not self.why and not self.notes and not self.used:
             return
         print(self.id if brief else f"{self.id}, seed {self.seed}, on {machine()}")
         for t, f in self.lines.items():

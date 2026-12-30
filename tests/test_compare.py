@@ -565,6 +565,15 @@ echo 'error: assertion failed: no Metal device memory left' >&2; exit {code}""")
                     if known == off:
                         self.assertIn("listed, but not checked", text)
 
+    def test_a_listed_refusal_is_shown_among_many(self):
+        k = ("p", "cpu", "no sort", "cpu has no sort")
+        r = compare.Report("p", 0, {"cpu": compare.Line(REFUSED, "a: no sort")}, [], {}, [], {k}, True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.print(brief=True)
+        self.assertIn("a: no sort", out.getvalue())
+        self.assertIn("listed: cpu | no sort | cpu has no sort", out.getvalue())
+
     def test_definitions(self):
         d = compare.definitions("a = 1 -- b = 2\ng(x) = x\n  where c = 3\ns[0] = 1\ns[t: 1..3] = s[t-1]"
                                 "\nf = @ ||a - ?w||\nz = w + 1\nf via newton\n")

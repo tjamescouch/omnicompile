@@ -8,7 +8,7 @@ defines the five ordered stages, differential-fuzzing and formal-verification ga
 
 ## capabilities
 
-- **stage 1 — specify first (`owl/`)**: state components, behaviors, and falsifiable invariants in `owl/product.md` before writing implementation code
+- **stage 1 — specify first (`owl/`)**: state components, behaviors, and falsifiable invariants synchronously in `owl/product.md` via the lead agent before any sub-agent writes implementation code, following [two-phase-execution](../behaviors/two-phase-execution.md)
 - **stage 2 — test & differentially fuzz on cpu**: evaluate `.sel` programs and symbolic derivatives in IEEE `float64` on Mac (`Accelerate`) and Linux (`PORTABLE=1`), holding each to its referee:
   - syntax trees: `10,000` random trees (`40` seeds of `250`) parse back from their printed form unchanged, on every pull request to `sel`
   - derivatives: within `1e-7` of central finite differences [partial: `sel2metal` holds `1e-8`, `omolecule` and `orobotics` `1e-7`; `strataweave` allows `1e-6`]

@@ -41,6 +41,14 @@ so `same` is not what is left when nothing objected. before a target runs, every
    - `tools/known-conformance.txt` is the list for the shared conformance cases.
    - a case that is expected to be refused passes when every target that ran refuses it.
 
+## what counts as equal
+
+- a complex answer keeps both of its parts, in a value, an objective and a solution. it is the same as a real one only if its imaginary part is exactly zero. two complex answers are compared in the real part and in the imaginary part, each by the tolerance. a solution that is complex where the reference's is real is `different`, and is not put into the reference.
+- by design, `NaN` equals `NaN`: a build that gives `NaN` where the reference does agrees with it. an infinity equals only an infinity of the same sign.
+- by design, `-0` equals `0`, also where the tolerance is bit for bit.
+- by design, a value below 1 in size is judged by an absolute allowance, which is the target's tolerance itself: `1e-10` between the references and on WebAssembly, and what its compiler's spec states for another target. so `1e-200` against `0` is the same there. each run prints a note that says so. bit for bit has no allowance, and Verilog's error bound is absolute at every size.
+- by design, an output that was not asked for, such as another name in `sel2metal`'s file, is ignored, and no note says so.
+
 ## failure modes
 
 - the two references disagree: the command fails, naming both answers, and calls no target `same`.

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -150,6 +151,57 @@ class Rules(unittest.TestCase):
         lines, _, _ = ask(Build("metal-df64", v=Value(np.array([-np.inf, np.nan]))),
                           refs=[both("sel"), both("cpu")])
         self.assertEqual(lines["metal-df64"].status, DIFFERENT)
+
+    def test_a_wrong_shape_of_the_same_size_is_different(self):
+        flat = np.array([1.0, 2.0, 3.0])
+        refs = lambda v: [Build("sel", v=Value(v)), Build("cpu", v=Value(v))]
+        for got, want in ((flat.reshape(3, 1), flat), (flat.reshape(1, 3), flat),
+                          (flat, flat.reshape(3, 1)), (np.ones(1), np.array(1.0))):
+            line = ask(Build("metal-df64", v=Value(got)), refs=refs(want))[0]["metal-df64"]
+            self.assertEqual(line.status, DIFFERENT, (got.shape, want.shape))
+            self.assertIn(f"v has shape {got.shape}, the reference {want.shape}", line.detail)
+
+    def test_a_complex_value_is_compared_in_both_parts(self):
+        v = np.array([1.0, 2.0])
+        for got, want, status in (
+                (v + 1.732j, v, DIFFERENT), (v, v + 1.732j, DIFFERENT),
+                (v + [0, 1e-300j], v, DIFFERENT), (v, v + [0, 1e-300j], DIFFERENT),
+                (v + 0j, v, SAME), (v, v + 0j, SAME),
+                (v + 1j, v + 1j, SAME), (v + (1 + 1e-11) * 1j, v + 1j, SAME),
+                (v + 1j, v + 2j, DIFFERENT), (v + 1j, v - 1j, DIFFERENT), (v + 1j, v + 1 + 1j, DIFFERENT),
+                (v + complex(0, np.nan), v, DIFFERENT), (v + [0, 1j], v + [1j, 1j], DIFFERENT)):
+            refs = [Build(n, v=Value(want)) for n in ("sel", "cpu")]
+            lines, why, _ = ask(Build("metal-df64", v=Value(got)), refs=refs)
+            self.assertEqual((lines["metal-df64"].status, bool(why)), (status, status != SAME), (got, want))
+        self.assertIn("v[1] = 2+1i, reference 2,", self.one(DIFFERENT, v=Value(v + [0, 1j])))
+        self.assertIn("v[1] = 2, reference 2+1i,", ask(Build("metal-df64"), refs=[
+            Build(n, v=Value(v + [0, 1j])) for n in ("sel", "cpu")])[0]["metal-df64"].detail)
+        # and between the references
+        lines, why, _ = ask(Build("metal-df64"), refs=[Build("sel", v=Value(v + 1j)), Build("cpu")])
+        self.assertIn("the references disagree", why)
+        self.assertNotIn(SAME, [line.status for line in lines.values()])
+
+    def test_a_complex_solve_is_not_a_real_one(self):
+        low = objective(LOW)
+        at = lambda x, o=low: Solve(True, {"x": compare.numeric(x)}, compare.numeric(o).item())
+        for x in (LOW + 1j, LOW + 1e-300j):
+            self.one(DIFFERENT, "x that is complex, where the reference's is real", f=at(x))
+        self.one(DIFFERENT, "in the reference at its solution", f=at(LOW, low + 1j))
+        self.one(SAME, f=at(LOW + 0j, low + 0j))
+        # references that give a complex solve, and keep only the real part of a point put into them
+        class Dropping(Build):
+            def place(self, case, points):
+                return super().place(case, {n: {k: v.real for k, v in p.items()}
+                                            for n, p in points.items()})
+        for target in (Build("metal-df64"), Dropping("metal-df64", f=at(LOW + 1e-12j))):
+            refs = [Dropping(n, f=at(LOW + 1e-12j)) for n in ("sel", "cpu")]
+            lines, why, _ = ask(target, refs=refs)
+            self.assertNotIn(SAME, [line.status for line in lines.values()])
+            self.assertTrue(why)
+        # a reference that kept only the real part of a point judged another point
+        for held, given, right in ((LOW, LOW + 1e-12j, False), (LOW + 1j, LOW + 1j, True),
+                                   (LOW + 1j, LOW + 2j, False), (LOW, LOW, True)):
+            self.assertEqual(compare.moved(at(held), {"x": np.array(given)}), not right, (held, given))
 
     def test_a_verdict_differs_however_close_the_numbers(self):
         self.one(DIFFERENT, "reports no answer", f=solved(LOW, verdict=False))
@@ -566,6 +618,39 @@ case "$(cat "$2")" in 'y = 1 + 1') exit 0;; esac
             self.assertIsInstance(a, Refusal)
             self.assertIn("too many answers", a.reason)
 
+    def test_no_reader_drops_an_imaginary_part(self):
+        z, real = np.array([1 + 2j, 3]), np.array([1 + 0j, 3])
+        info = {"converged": True, "objective": 1 + 2j}
+        made = types.SimpleNamespace(v=z, f_solve=lambda: ({"x": z}, info))
+        witness = types.SimpleNamespace(values={"x": z}, converged=True, objective=1 + 2j, violation=3 + 4j)
+        out = "v = 1\nf (argmin): x = 1\n  witness: {status: stationary, objective: 1}\n"
+        printed = self.fake("exit 0").parse(["v", "f"], out, {"v": z, "f.x": z}).answers
+        for value in (compare.Sel.number(z), compare.SelCompile.answer(made, "v"), printed["v"]):
+            np.testing.assert_array_equal(value.value, z)
+        for solve in (compare.Sel.solved(witness), compare.SelCompile.answer(made, "f"), printed["f"]):
+            np.testing.assert_array_equal(solve.point["x"], z)
+        self.assertEqual(compare.Sel.solved(witness).objective, 1 + 2j)
+        self.assertEqual(compare.SelCompile.answer(made, "f").objective, 1 + 2j)
+        self.assertEqual(compare.Sel.solved(witness).violation, 5)      # never less than either part
+        self.assertEqual(compare.Sel.number(real).value.dtype, float)   # exactly zero, so it is real
+        with self.assertRaises(ValueError):
+            compare.ordered(z)
+
+    def test_no_chip_output_drops_an_imaginary_part(self):
+        # a register of two elements, one of them complex, is put together from two arrays
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        chip = compare.Verilog(pathlib.Path(tmp.name))
+        chip.root.mkdir()
+        chip.folder, chip.stop, chip.solved = pathlib.Path(tmp.name), None, None
+        meta = {"steps": 2, "aligned_with_sel": True, "includes_initial": False}
+        np.savez(chip.folder / "c_traces.npz", r__0=np.array([1.0, 2.0]), r__1=np.array([3.0, 4 + 5j]),
+                 _meta=json.dumps(meta))
+        case = Case("p", "y = 1\n", sidecar={"name": "c", "float_check": {"max_error": 1, "register": "r"}})
+        with mock.patch.object(chip, "simulate", lambda *a: ({"Icarus": [2, 2]}, [], None)):
+            got = chip.run(case).answers["verilog_answer"].value
+        np.testing.assert_array_equal(got, [[1, 3], [2, 4 + 5j]])
+
     def judged(self, target, source=SOURCE):
         return ask(target, Build("cpu-wasm-f64"), source=source)[0][target.name]
 
@@ -844,6 +929,14 @@ class RealCompilers(unittest.TestCase):
         r, _ = self.lines(self.command, "y = 2 + 1\n@[x: R] (x-3)^2\n")
         self.assertEqual(r.why, ["`@[x: R] (x - 3)^2`: not compared: it has no name to ask for"])
 
+    def test_a_complex_answer_is_not_a_real_one(self):
+        # sel gives 1+1.732i, and sel2metal, which has no complex numbers, 1
+        for source in ("y = max(1, (-8)^(1/3))\n", "m = max(1, (-8)^(1/3)) + 0\n"):
+            r, _ = self.lines(self.command, source)
+            self.assertIn("the references disagree", r.why)
+            self.assertIn("= 1, reference 1+1.73205080757i", r.lines["cpu"].detail)
+            self.assertNotIn(SAME, [f.status for f in r.lines.values()])
+
     def test_a_local_name_is_not_the_programs(self):
         source = "f = @[x: R] x^3 + x\nq(z) = f * z\n  where f = 3 * 4\ny = q(2)\nw = 2 f\n"
         case = Case("p", source)
@@ -1062,6 +1155,20 @@ def compile_source(*a, **k):
             r = self.verilog()
         self.assertEqual(r.why, ["verilog is different"])
         self.assertIn("steps", r.lines["verilog"].detail)
+
+    def test_verilog_with_an_imaginary_part(self):
+        real = compare.np.load
+
+        def turned(path, *a, **k):
+            z = real(path, *a, **k)
+            if not str(path).endswith("_traces.npz"):
+                return z
+            return contextlib.nullcontext(type("Z", (dict,), {"files": property(list)})(
+                {k: v if k == "_meta" else v + 1j for k, v in z.items()}))
+        with mock.patch.object(compare.np, "load", turned):
+            r = self.verilog()
+        self.assertEqual(r.why, ["verilog is different"])
+        self.assertRegex(r.lines["verilog"].detail, r"\+1i, reference")
 
     def test_verilog_with_no_sidecar_is_refused(self):
         r, _ = self.lines(self.command, "y = 1 + 1\n")

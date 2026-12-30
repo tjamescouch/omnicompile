@@ -260,6 +260,31 @@ def draws(source):
 
 # --- answers ------------------------------------------------------------------
 
+def numeric(x):
+    """An answer as float64, or as complex128 if any imaginary part in it is not
+    exactly zero. Every answer is converted here, so that no part is dropped."""
+    if x is None:
+        raise TypeError("there is no number")       # numpy would make it nan
+    x = np.asarray(x)
+    if np.iscomplexobj(x) and not np.all(x.imag == 0):
+        return x.astype(complex)
+    return x.real.astype(float)
+
+
+def ordered(x):
+    """The same, where only a real number has a meaning: a complex one is an error."""
+    x = numeric(x)
+    if np.iscomplexobj(x):
+        raise ValueError("a complex number, where only a real one can be judged")
+    return x
+
+
+def missed(x):
+    """By how much constraints are missed. A complex figure counts by its size."""
+    x = numeric(x).item()
+    return abs(x) if isinstance(x, complex) else x
+
+
 @dataclasses.dataclass
 class Value:
     value: np.ndarray
@@ -464,9 +489,9 @@ class Sel:
     def solved(w):
         point = {}
         for k, v in w.values.items():
-            point[k] = np.asarray(getattr(v, "coefficients", v), dtype=float)
-        return Solve(bool(w.converged), point, float(w.objective),
-                     math.nan if w.violation is None else float(w.violation))
+            point[k] = numeric(getattr(v, "coefficients", v))
+        return Solve(bool(w.converged), point, numeric(w.objective).item(),
+                     math.nan if w.violation is None else missed(w.violation))
 
     def statements(self, source):
         return as_parsed(source)
@@ -493,7 +518,7 @@ class Sel:
     def number(v):
         """A function, a module or a data set has no answer of its own."""
         try:
-            return NOTHING if callable(v) else Value(np.asarray(v, dtype=float))
+            return NOTHING if callable(v) else Value(numeric(v))
         except (TypeError, ValueError):
             return NOTHING
 
@@ -537,7 +562,7 @@ def lower_nearby(w):
     random and axis directions at 1e-2 to 1e-5 of the answer's size."""
     if w.problem is None or w.point is None:
         return None
-    x = np.asarray(w.point, dtype=float)
+    x = ordered(w.point)
     if x.size == 0 or not np.all(np.isfinite(x)):
         return None
     rng = np.random.default_rng(0)
@@ -551,13 +576,14 @@ def lower_nearby(w):
             steps.append(d)
     near = w.problem.pull_back(x + np.vstack(steps))
     eq, ineq = w.problem.constraints(near)
-    ok = (np.abs(eq).max(axis=-1, initial=0.0) <= 1e-9) & (ineq.max(axis=-1, initial=-1.0) <= 0.0)
+    ok = np.abs(eq).max(axis=-1, initial=0.0) <= 1e-9
+    ok &= ordered(ineq).max(axis=-1, initial=-1.0) <= 0.0
     ok &= np.linalg.norm(near - x, axis=1) <= 2e-2 * base * math.sqrt(x.size)
     if not ok.any():
         return None
     down = -1.0 if w.kind in ("argmax", "max") else 1.0
-    here = down * float(w.problem.objective(x))
-    there = down * np.asarray(w.problem.objective(near[ok]), dtype=float)
+    here = down * ordered(w.problem.objective(x)).item()
+    there = down * ordered(w.problem.objective(near[ok]))
     there = there[np.isfinite(there)]
     if not there.size:
         return None
@@ -629,15 +655,15 @@ class SelCompile:
         if hasattr(made, f"{n}_solve"):
             params, info = getattr(made, f"{n}_solve")()
             return Solve(bool(info["converged"]),
-                         {k: np.asarray(v, dtype=float) for k, v in dotted(params)},
-                         float(info["objective"]))
+                         {k: numeric(v) for k, v in dotted(params)},
+                         numeric(info["objective"]).item())
         if not hasattr(made, n):
             raise NotImplementedError("the module does not define it")
         v = getattr(made, n)
         v = v() if callable(v) else v
         if callable(v):
             raise NotImplementedError("it is a function, which has no answer of its own")
-        return Value(np.asarray(v, dtype=float))
+        return Value(numeric(v))
 
 
 # --- sel2metal ----------------------------------------------------------------
@@ -808,13 +834,13 @@ class Sel2Metal:
                 untold.append(n)
             if not m[2]:
                 if n in arrays:
-                    run.answers[n] = Value(arrays[n].astype(float))
+                    run.answers[n] = Value(numeric(arrays[n]))
                 continue
             field = lambda k: re.search(rf"{re.escape(k)}: ([^,}}]+)", w[1]) if w else None
             if not (field("status") and field("objective")):
                 run.answers[n] = Crash("crashed: exit 0, but it printed no status and objective")
                 continue
-            point = {k[len(n) + 1:]: v.astype(float) for k, v in arrays.items()
+            point = {k[len(n) + 1:]: numeric(v) for k, v in arrays.items()
                      if k.startswith(n + ".")}
             status = field("status")[1].strip().strip('"')
             violated = field("c_viol")
@@ -917,7 +943,7 @@ class Verilog:
             if set(map(str, binds.values())) <= set(re.findall(r"\w+", json.dumps(binds))) and \
                     all(re.fullmatch(r"\w+", str(v)) for v in binds.values()):
                 self.solved = (side["solve"]["target"],
-                               {v: np.asarray(report["solved_constants"][k], dtype=float)
+                               {v: numeric(report["solved_constants"][k])
                                 for k, v in binds.items()})
         case.source = case.source.rstrip("\n") + f"\nverilog_answer = {call}\n"
 
@@ -930,7 +956,7 @@ class Verilog:
             return Run(no_build=self.stop)
         name = case.sidecar["name"]
         with np.load(self.folder / f"{name}_traces.npz") as z:
-            traces = {k: np.asarray(z[k], dtype=float) for k in z.files if k != "_meta"}
+            traces = {k: numeric(z[k]) for k in z.files if k != "_meta"}
             meta = json.loads(str(z["_meta"]))
         streams = [s["name"] if isinstance(s, dict) else s for s in case.sidecar.get("streams", [])]
         fed = max({len(case.data[s]) for s in streams if np.ndim(case.data.get(s))} or {meta["steps"]})
@@ -950,7 +976,8 @@ class Verilog:
         if not found:
             return said(Crash(f"it gives no output for the register {register}"))
         out = np.full((len(next(iter(found.values()))),
-                       *np.max(list(found), axis=0).astype(int) + 1), np.nan) \
+                       *np.max(list(found), axis=0).astype(int) + 1), np.nan,
+                      np.result_type(*found.values())) \
             if () not in found else found[()]
         if () not in found:
             for index, v in found.items():
@@ -1170,44 +1197,63 @@ def summed(found, reference=""):
 
 
 def show(x):
-    return format(float(x), ".12g")
+    x = numeric(x).item()
+    return f"{x.real:.12g}{x.imag:+.12g}i" if isinstance(x, complex) else format(x, ".12g")
+
+
+def alike(got, want, tol, absolute=False):
+    """Which elements are the same: the real part and the imaginary part, each by
+    the tolerance. One with an imaginary part is never the same as one without."""
+    def part(got, want):
+        with np.errstate(invalid="ignore", over="ignore"):
+            finite = np.isfinite(want) & np.isfinite(got)
+            near = np.abs(got - want) <= tol * (1.0 if absolute else np.maximum(1.0, np.abs(want)))
+        return np.where(finite, near, (got == want) | (np.isnan(got) & np.isnan(want)))
+    return part(got.real, want.real) & part(got.imag, want.imag) & ((got.imag == 0) == (want.imag == 0))
 
 
 def compare_values(name, got, want, tol, absolute=False, due=None):
     """The first element that is not the same, or None. `tol` is a share of
     max(1, |want|), or of nothing for an absolute one. Marks in `due` what was."""
-    got, want = np.asarray(got, dtype=float), np.asarray(want, dtype=float)
+    got, want = numeric(got), numeric(want)
     if got.shape != want.shape:
         return Finding(DIFFERENT, f"{name} has shape {got.shape}, the reference {want.shape}")
-    with np.errstate(invalid="ignore", over="ignore"):
-        finite = np.isfinite(want) & np.isfinite(got)
-        near = np.abs(got - want) <= tol * (1.0 if absolute else np.maximum(1.0, np.abs(want)))
-    alike = np.where(finite, near, (got == want) | (np.isnan(got) & np.isnan(want)))
+    right = alike(got, want, tol, absolute)
     if due:
         due.mark(name, "shape")
-        due.mark(name, "elements", alike.sum())
-    if alike.all():
+        due.mark(name, "elements", right.sum())
+    if right.all():
         return None
-    at = tuple(int(i) for i in np.argwhere(~alike)[0])
+    at = tuple(int(i) for i in np.argwhere(~right)[0])
     place = f"{name}[{', '.join(map(str, at))}]" if at else name
-    wrong = int((~alike).sum())
-    must = f"{name}: {wrong} of {alike.size} elements differ" if wrong > 1 else ""
+    wrong = int((~right).sum())
+    must = f"{name}: {wrong} of {right.size} elements differ" if wrong > 1 else ""
     return Finding(DIFFERENT, f"{must}{', the first ' if must else ''}{place} = {show(got[at])}, "
                    f"reference {show(want[at])}, tolerance {limit(tol, absolute)}"
                    + ("" if tol == 0 or absolute else " of max(1, |reference|)"), must=must)
 
 
 def close(a, b, tol):
-    if not (math.isfinite(a) and math.isfinite(b)):
-        return a == b or (a != a and b != b)
-    return abs(a - b) <= tol * max(1.0, abs(b))
+    return bool(alike(numeric(a), numeric(b), tol))
 
 
 def moved(answer, at):
     """Did a reference judge another point than this one? sel2metal projects a
     start onto the linear equalities."""
-    return any(np.shape(answer.point.get(k)) != np.shape(v) or not np.allclose(
-        answer.point[k], v, rtol=1e-9, atol=1e-9) for k, v in at.items())
+    return any(k not in answer.point or np.shape(answer.point[k]) != np.shape(v) or not np.allclose(
+        answer.point[k], v, rtol=1e-9, atol=1e-9) or np.any(
+        (np.imag(answer.point[k]) == 0) != (np.imag(v) == 0)) for k, v in at.items())
+
+
+def apart(got, want):
+    """Is one solution complex where the other is real? Nothing may then be put
+    into the reference, which could drop a part."""
+    for k, v in got.point.items():
+        kinds = ["complex" if np.iscomplexobj(numeric(x)) else "real"
+                 for x in (v, (want.point or {}).get(k, 0.0))]
+        if kinds[0] != kinds[1]:
+            return f"its solution has {k} that is {kinds[0]}, where the reference's is {kinds[1]}"
+    return None
 
 
 class Comparison:
@@ -1250,7 +1296,7 @@ class Comparison:
         for k, v in got.point.items():
             if not np.size(v) or not np.all(np.isfinite(v)):
                 return f"its solution has {k} that is not a number"
-        return None
+        return apart(got, want)
 
     def solve(self, target, name, got, ref, own, points):
         """Is this solve right? `own` is every reference's own answer to it."""
@@ -1268,7 +1314,7 @@ class Comparison:
         if not got.verdict:
             return Finding(NO_ANSWER)
         if what := self.lacks(name, got, want):
-            return Finding(REFUSED if target == "verilog" else DIFFERENT,
+            return Finding(REFUSED if target == "verilog" and what != apart(got, want) else DIFFERENT,
                            f"{name}: it reports an answer, but {what}")
         self.due.mark(name, WHOLE)
         tol = self.tolerance(target, name, "objective")

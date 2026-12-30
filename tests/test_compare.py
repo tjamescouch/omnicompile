@@ -211,7 +211,7 @@ class Counting(unittest.TestCase):
         lines, why, _ = ask(Build("metal-df64"), refs=[Build("sel"), cpu])
         self.assertIn("v[1] = 2.5, reference 2", lines["cpu"].detail)
         self.assertIn("the references disagree", why)
-        self.assertNotIn(SAME, [lines["metal-df64"].status, lines["cpu"].status])
+        self.assertNotIn(SAME, [line.status for line in lines.values()])
 
     def test_another_minimum_between_the_references_is_no_disagreement(self):
         lines, why, _ = ask(Build("metal-df64"), Build("metal-f32", at=HIGH),

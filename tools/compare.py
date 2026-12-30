@@ -53,6 +53,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 SAME, OTHER, DIFFERENT = "same", "other minimum", "different"
 REFUSED, NOT_RUN = "refused", "not run"
 WORST = [SAME, OTHER, REFUSED, DIFFERENT]
+UNLIKE = "{} disagrees with it, on the next line"
 
 # owl/behaviors/compare-targets.md, "tolerances": where no compiler's spec states one.
 VALUE_TOL = 1e-10
@@ -1016,6 +1017,8 @@ class Comparison:
                 self.lines[second.name] = found
         self.agreed = bool(answered) and all(
             self.lines[r.name].status in (SAME, OTHER, REFUSED) for r in self.references)
+        if self.agreed is False and answered and self.lines[first.name].status == SAME:
+            self.lines[first.name] = Finding(DIFFERENT, UNLIKE.format(second.name))
         for t in self.targets:
             if self.quick and t.name != self.quick:
                 continue
@@ -1093,6 +1096,8 @@ def failures(comparison, known, required):
     excused = False
     for t in refs:
         f = lines[t]
+        if f.status == DIFFERENT and f.detail in [UNLIKE.format(r) for r in refs]:
+            continue                    # the other reference's line says how
         if f.status in (DIFFERENT, REFUSED):
             if listed(t, f.detail):
                 excused = True

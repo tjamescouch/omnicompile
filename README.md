@@ -54,7 +54,7 @@ Omnicompilation ships **zero runtime**: the `.sel` equation is Differentiable Ma
 |-------|--------------|
 | **Specification & Doctrine** | [`owl`](https://github.com/tjamescouch/owl) · [`omnicompile`](https://github.com/tjamescouch/omnicompile) |
 | **Compilers & Ingesters** | [`sel`](https://github.com/tjamescouch/sel) · [`sel2metal`](https://github.com/tjamescouch/sel2metal) · [`sel2rtl`](https://github.com/tjamescouch/sel2rtl) · [`hf2sel`](https://github.com/tjamescouch/hf2sel) · [`sellab`](https://github.com/tjamescouch/sellab) |
-| **Zero-Backend `o`-Series Instruments** | [`omolecule`](https://github.com/tjamescouch/omolecule) · [`ospice`](https://github.com/tjamescouch/ospice) · [`owavefront`](https://github.com/tjamescouch/owavefront) · [`owaveform`](https://github.com/tjamescouch/owaveform) · [`ologic`](https://github.com/tjamescouch/ologic) · [`orobotics`](https://github.com/tjamescouch/orobotics) · [`ofinance`](https://github.com/tjamescouch/ofinance) |
+| **Zero-Backend `o`-Series Instruments** | [`omolecule`](https://github.com/tjamescouch/omolecule) · [`ospice`](https://github.com/tjamescouch/ospice) · [`owavefront`](https://github.com/tjamescouch/owavefront) · [`owaveform`](https://github.com/tjamescouch/owaveform) (predates the repository rules) · [`ologic`](https://github.com/tjamescouch/ologic) · [`orobotics`](https://github.com/tjamescouch/orobotics) · [`ofinance`](https://github.com/tjamescouch/ofinance) |
 | **Embodied Worlds & Neural Arenas** | [`hair-trigger`](https://github.com/tjamescouch/hair-trigger) · [`strataweave`](https://github.com/tjamescouch/strataweave) · [`pitchdark`](https://github.com/tjamescouch/pitchdark) · [`thoughtscape`](https://github.com/tjamescouch/thoughtscape) · [`babytalk`](https://github.com/tjamescouch/babytalk) · [`bigbabytalk`](https://github.com/tjamescouch/bigbabytalk) · [`pattern-persistence`](https://github.com/tjamescouch/pattern-persistence) · [`abnn`](https://github.com/tjamescouch/abnn) · [`exactus`](https://github.com/tjamescouch/exactus) |
 
 ## Specification (`owl/`)
@@ -63,6 +63,15 @@ Omnicompilation ships **zero runtime**: the `.sel` equation is Differentiable Ma
 - [`owl/components/pipeline-stages.md`](owl/components/pipeline-stages.md) — 5-stage omnicompilation, differential fuzzing, and formal verification gates
 - [`owl/components/standing-defect-patrol.md`](owl/components/standing-defect-patrol.md) — adaptive Carbon / Hydrogen / Neon defect-triage standing order
 - [`owl/constraints.md`](owl/constraints.md) — target priority, MIT licensing, branch protection, and visual README rules
+
+## Audit
+
+```sh
+python3 tools/audit.py              # every covered repository, about two minutes
+python3 tools/audit.py sel sel2rtl  # only these
+```
+
+Prints a dated report of each repository's missing `owl/product.md`, broken relative links, orphan `.md` files, failing CI and open `owl/` gaps. It needs Python 3 and `git`, reads public data without a token, and changes nothing. GitHub allows 60 anonymous API reads an hour and a full run uses about 50, more in busy repositories. Past the limit, CI is listed as unread: name fewer repositories, or wait.
 
 ## License
 

@@ -62,8 +62,62 @@ Omnicompilation ships **zero runtime**: the `.sel` equation is Differentiable Ma
 - [`owl/product.md`](owl/product.md) — system overview
 - [`owl/components/pipeline-stages.md`](owl/components/pipeline-stages.md) — 5-stage omnicompilation, differential fuzzing, and formal verification gates
 - [`owl/components/standing-defect-patrol.md`](owl/components/standing-defect-patrol.md) — adaptive Carbon / Hydrogen / Neon defect-triage standing order
-- [`owl/behaviors/compare-targets.md`](owl/behaviors/compare-targets.md) — compile one program for every target and check that the answers match (specified, not built yet)
+- [`owl/behaviors/compare-targets.md`](owl/behaviors/compare-targets.md) — compile one program for every target and check that the answers match
 - [`owl/constraints.md`](owl/constraints.md) — target priority, MIT licensing, branch protection, and visual README rules
+
+## Compare targets
+
+`tools/compare.py` runs one program on every target and checks that the answers are the same. Take this program, `fit.sel`:
+
+```math
+\begin{aligned}
+c &= (1.123456789012345,\ 2.5) \\
+h(x) &= \sum_{i=0}^{1} (x_i - c_i)^2 + 0.2 \sin x_0 \\
+g &= \nabla_x h(x)\,\big|_{x = c} \\
+f &= \arg\min_{x \in \mathbb{R}^2} h(x) \\
+y &= 2 f
+\end{aligned}
+```
+
+```
+c = [1.123456789012345, 2.5]
+h(x) = (+[i: 0..1] (x[i] - c[i])^2) + 0.2 * sin(x[0])
+g = '[x] h(x)
+    where x = c
+f = @[x: [2]] h(x)
+y = 2 f
+```
+
+```sh
+python3 tools/compare.py fit.sel
+```
+
+```
+fit.sel, seed 0, on Apple M3 Ultra, Darwin
+  same          sel           4 answers [sel on this processor]
+  same          cpu           4 answers [cpu-accelerate-f64]
+  same          sel compile   4 answers [its module, on this processor]
+  same          cpu-wasm-f64  4 answers [cpu-wasm-f64]
+  same          metal-f32     4 answers [metal-f32 (Apple M3 Ultra)]
+  same          metal-df64    4 answers [metal-df64 (Apple M3 Ultra)]
+  not run       cuda-f64      this build has no CUDA execution backend (build with CUDA=1 on Linux); use --backend cpu
+  not run       cuda-df64     this build has no CUDA execution backend (build with CUDA=1 on Linux); use --backend cpu
+  not run       cuda-f32      this build has no CUDA execution backend (build with CUDA=1 on Linux); use --backend cpu
+  not run       cuda-tc       this build has no CUDA execution backend (build with CUDA=1 on Linux); use --backend cpu
+  not run       webgpu-f32    this build has no WebGPU execution backend (build with WEBGPU=1); use --backend cpu
+  refused       verilog       no sidecar, which sets the word format and the error bound
+PASS
+```
+
+Only `same` and `other minimum` count as an answer. A target that is `refused` or `not run` never counts as agreeing, and `--require metal-f32` makes `not run` a failure for that target.
+
+```sh
+python3 tools/compare.py fit.sel --data in.npz --sidecar chip.json  # with inputs, and Verilog
+python3 tools/compare.py --random 200 --seed 1 --jobs 4             # random programs
+python3 tools/compare.py --suite ../sel/conformance/suite.json      # every shared case
+```
+
+It needs Python 3 with `numpy`, `jax`, `scipy` and `z3-solver`, and checkouts of [`sel`](https://github.com/tjamescouch/sel), [`sel2metal`](https://github.com/tjamescouch/sel2metal) and [`sel2rtl`](https://github.com/tjamescouch/sel2rtl) beside this one, or in `--compilers DIR`. Build `sel2metal` first: `make` for the cpu and Metal targets, `make WASM=1` for WebAssembly. Verilog needs Icarus or Verilator.
 
 ## Audit
 

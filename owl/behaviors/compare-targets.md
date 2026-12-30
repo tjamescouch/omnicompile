@@ -2,13 +2,15 @@
 
 compiles one `.sel` program for every target, runs each build on the same inputs, and checks that the answers are the same.
 
-[not-implemented: no command does this. `sel2metal` and `sel2rtl` each compare some of their own builds with a float64 reference, but nothing takes one program through every target and compares the answers]
+`tools/compare.py` is the command. it uses compilers that are already built, and builds none itself.
+
+[partial: the CUDA and WebGPU targets have only ever been reported `not run`: no machine that ran this check has an NVIDIA GPU or a WebGPU build of `sel2metal`]
 
 ## flow
 
 1. a person or CI names a `.sel` program with its data, its seed and, for Verilog, a sidecar whose error bound a person set; or asks for a number of random programs from a seed.
 2. the program is built for each target: the `sel` interpreter; `sel compile`; `sel2metal` on cpu, WebAssembly, `metal-f32`, `metal-df64`, `cuda-f64`, `cuda-df64`, `cuda-f32`, `cuda-tc` and `webgpu-f32`; and `sel2rtl` Verilog.
-3. every build runs on the same inputs, except that Verilog takes them rounded to its fixed-point format. `rng`, `rngstep` and `rngunit` give the same bits everywhere; any other random draw, and any random starting point, is supplied as data.
+3. every build runs on the same inputs, except that Verilog takes them rounded to its fixed-point format. `rng`, `rngstep` and `rngunit` give the same bits everywhere; any other random draw, and any random starting point, is supplied as data. [partial: starting points are supplied. a program that draws its own numbers, or weights for a module, is turned away with a request to supply them, not converted]
 4. the two references, the `sel` interpreter and `sel2metal` on cpu, are compared first. their parsers, derivatives and solvers were written separately. their certification rules were not, so agreeing on a verdict is weaker evidence than agreeing on a value. for a solve, each checks the other's solution by the rule in step 5, and an `other minimum` between them is not a disagreement.
 5. each other answer is compared with the references:
    - **computed values and gradients**: every element, within the target's tolerance
@@ -32,9 +34,9 @@ compiles one `.sel` program for every target, runs each build on the same inputs
 
 - the compilers' own specs state them, and this check reads them: `sel2metal`'s constraints for its GPU targets, `sel compile`'s component, and `float_check.max_error` in each Verilog sidecar.
 - where no spec states one, a value agrees within a share of `max(1, |reference|)`: `1e-10` for values and gradients between the two references and on WebAssembly, and `1e-7` for float64 and double-float objectives. a float32 objective uses the tolerance of its values. a constraint is met within `1e-6`, as `sel2metal` tests it. these are proposed figures.
-- a program that magnifies small differences, such as a chaotic one, may state a wider tolerance with its reason, never to hide a disagreement. the report prints it.
+- a program that magnifies small differences, such as a chaotic one, may state a wider tolerance with its reason, never to hide a disagreement. the report prints it. [partial: where a compiler's spec gives one named program or method a wider tolerance than its target's, the program must state it; the check does not find it by itself. `cuda-tc`'s tolerance is stated as a share of the largest entry, and is used here as a share of `max(1, |reference|)`, which is stricter for a small entry of a large matrix and looser when every entry is below 1]
 
 ## proving the check works
 
 - a bug planted in one target's own emitter or runtime turns only that target `different`. one planted in code that targets share turns every target that uses it `different`, or makes the references disagree.
-- CI runs all shared conformance cases and at least `200` random programs from a printed seed, covering values, gradients, recurrences and solves, on every change to `sel`, `sel2metal` or `sel2rtl`. CUDA is `not run` there. `200` is a proposed figure, the size of today's `certfuzz` run, which covers solves only.
+- CI runs all shared conformance cases and at least `200` random programs from a printed seed, covering values, gradients, recurrences and solves, on every change to `sel`, `sel2metal` or `sel2rtl`. CUDA is `not run` there. `200` is a proposed figure, the size of today's `certfuzz` run, which covers solves only. [not-implemented: the command runs both, but no CI in those three repositories calls it. this repository's CI tests the command against fixed commits of them, on cpu, `sel compile` and Verilog only]

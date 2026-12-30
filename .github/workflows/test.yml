@@ -1,0 +1,44 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # The compilers compare.py is tested against, each at a fixed commit, so
+      # that a red run is about this repository.
+      - name: Fetch sel, sel2metal and sel2rtl
+        run: |
+          mkdir "$RUNNER_TEMP/compilers"
+          cd "$RUNNER_TEMP/compilers"
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "https://github.com/tjamescouch/$1" "$2"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch sel 8fe73d2930d326982d2f70b5d2501f2abb601634
+          fetch sel2metal 832757fc60060246c6d3510d5e1ce21a2631bfd2
+          fetch sel2rtl 708bc0ea9f0aa0016953aad9b9c0513d776446b8
+      - name: Install what they need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-dev liblapack-dev zlib1g-dev iverilog
+          pip install jax==0.10.2 numpy==2.4.6 scipy==1.15.3 z3-solver==5.5.0.0
+      - name: Build sel2metal, cpu only
+        run: make -C "$RUNNER_TEMP/compilers/sel2metal" PORTABLE=1 -j4 build-portable/sel2metal
+      - name: Test
+        run: COMPILERS="$RUNNER_TEMP/compilers" python -m unittest discover -s tests -v

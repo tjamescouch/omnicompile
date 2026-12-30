@@ -9,6 +9,7 @@ engineering doctrine, five-stage compilation discipline, and adaptive defect-tri
 
 ## behaviors
 
+- [two-phase-execution](behaviors/two-phase-execution.md) - synchronous lead-agent `owl/` specification updates followed by asynchronous sub-agent implementation convergence
 - [compare-targets](behaviors/compare-targets.md) - compiles one program for every target and checks that the answers are the same
 
 ## constraints

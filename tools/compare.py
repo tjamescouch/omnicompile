@@ -13,9 +13,10 @@ older than its sources is a failure, unless --allow-stale is given. It needs
 numpy, and jax and scipy for sel.
 
 Two references, the sel interpreter and sel2metal on cpu, are compared first;
-every other target is then compared with them. One line per target says `same`,
-`other minimum`, `different`, `no answer`, `refused` or `not run`. Only the first
-two count as an answer. owl/behaviors/compare-targets.md is the whole rule.
+every other target is then compared with them. What has to be compared is written
+down before a target runs, and it is `same` only if all of that was. One line per
+target says `same`, `other minimum`, `no answer`, `unchecked`, `different`,
+`refused` or `not run`. owl/behaviors/compare-targets.md is the whole rule.
 
 A program may say, in a comment that starts a line:
 
@@ -25,8 +26,10 @@ A program may say, in a comment that starts a line:
 
 --known FILE lists disagreements that do not fail, one a line, as
 `case | target | what is reported | why it is listed`, where the third is part of
-the reported text and fits one difference only. The target `all` stands for the
-case itself, when nothing in it was answered. A listed one that is gone fails.
+the reported text and fits one difference only. A verdict is listed with a bound on
+its objective, `f: it reports no answer, objective 0 within 1e-6`, and a crash with
+its message. The target `all` stands for the case itself: nothing in it was
+answered, or part of it never compared. A listed one that is gone fails.
 
 Exit status: 0 the answers are the same, 1 they are not or too little ran to
 say, 2 the question could not be asked.
@@ -56,7 +59,9 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 
 SAME, OTHER, DIFFERENT = "same", "other minimum", "different"
 NO_ANSWER, REFUSED, NOT_RUN = "no answer", "refused", "not run"
-WORST = [NO_ANSWER, SAME, OTHER, REFUSED, DIFFERENT]
+UNCHECKED = "unchecked"     # something that had to be compared was not
+OUTSIDE = "outside"         # of one name: a chip was never asked for it
+WORST = [OUTSIDE, SAME, OTHER, NO_ANSWER, UNCHECKED, REFUSED, DIFFERENT]
 UNLIKE = "{} disagrees with it: see that line"
 
 # owl/behaviors/compare-targets.md, "tolerances": where no compiler's spec states one.
@@ -118,37 +123,113 @@ class Case:
                 raise Usage(f"{self.id}: cannot read '-- compare: {line}'")
         if self.sidecar is not None:
             positive(self.sidecar["float_check"]["max_error"], f"{self.id}: the sidecar's max_error")
-        self.defs = definitions(self.source)
+        self.read(as_text(self.source))
+
+    def read(self, statements):
+        """Take the program's definitions from its statements. One that has no
+        name cannot be compared, and is kept to be told as such."""
+        self.defs, self.loose = {}, []
+        for s in statements:
+            if s.kind == "nameless":
+                self.loose.append(f"`{one_line(s.text, 60)}`: not compared: it has no name to ask for")
+            elif s.kind in ("value", "function"):
+                old = self.defs.get(s.name)         # a recurrence and its first values
+                self.defs[s.name] = s if not old else Statement(
+                    s.kind if old.kind == "value" else old.kind, s.name, old.text + " " + s.text,
+                    old.needs | s.needs, old.makes | s.makes, old.inner or s.inner)
         for name in [*self.unique, *self.wider]:
             if name not in self.defs:
                 raise Usage(f"{self.id}: '-- compare:' names {name}, which the program "
                             "does not define")
-        self.names = [n for n, d in self.defs.items() if not d.function]
+        self.names = [n for n, d in self.defs.items() if d.kind == "value"]
         if self.only is not None:
             self.names = [n for n in self.names if n in self.only]
 
 
 @dataclasses.dataclass
-class Definition:
-    text: str
-    function: bool      # it takes arguments, so it has no answer of its own
+class Statement:
+    """One statement at the top of a program."""
+    kind: str           # value, function (no answer of its own), solver, type or nameless
+    name: str
+    text: str           # for a definition, what follows its `=`
+    needs: set = dataclasses.field(default_factory=set)     # the names it reads
+    makes: set = dataclasses.field(default_factory=set)     # `?w` makes w a name others can read
+    inner: bool = False     # it holds a solve that has no name of its own
 
 
-def definitions(source):
-    """The program's top-level definitions by name. It is read as text, not by
-    either compiler's parser, so neither decides what is compared."""
-    out = {}
+def as_text(source):
+    """The statements, read as text: for a program that sel's parser refuses.
+    What this cannot read is `nameless`, so it is never dropped."""
+    out = []
     # both compilers call a Greek letter by its name: α is alpha
     code = re.sub("[\u0391-\u03c9]", lambda m: unicodedata.name(m[0]).split()[-1].lower()
                   if "SMALL" in unicodedata.name(m[0], "") else m[0], re.sub(r"--.*", "", source))
-    for statement in re.split(r"\n(?=\S)", "\n" + code):
-        m = re.match(r"\s*([^\W\d]\w*)\s*(\([^)]*\))?\s*(\[[^=\n]*?\])?\s*=(?!=)", statement)
-        if not m:
-            continue
-        old = out.get(m[1])
-        out[m[1]] = Definition((old.text if old else "") + statement[m.end():] + " " + (m[3] or ""),
-                               bool(m[2]) or bool(old and old.function))
+    for text in re.split(r"\n(?=\S)", "\n" + code):
+        m = re.match(r"\s*([^\W\d]\w*)\s*(\([^)]*\))?\s*(\[[^=\n]*?\])?\s*=(?!=)", text)
+        if m:
+            body = text[m.end():] + " " + (m[3] or "")
+            out.append(Statement("function" if m[2] else "value", m[1], body,
+                                 set(re.findall(r"[^\W\d]\w*", body)),
+                                 set(re.findall(r"\?(\w+)", body))))
+        elif m := re.match(r"\s*([^\W\d]\w*)(?:\s+(via)\b|\s*:|\s*\([^)]*\)\s*\?)", text):
+            out.append(Statement("solver" if m[2] else "function" if "?" in m[0] else "type",
+                                 m[1], text))
+        elif text.strip():
+            out.append(Statement("nameless", "", text))
     return out
+
+
+def as_parsed(source):
+    """The statements, from sel's own parser, which reads every one or none."""
+    from sel import nodes as N, printer
+    from sel.evaluator import walk
+    from sel.parser import parse
+
+    def free(node, bound=frozenset()):
+        """The names it reads from outside itself: a local one is not among them."""
+        if isinstance(node, (tuple, list)):
+            return set().union(*(free(x, bound) for x in node))
+        if isinstance(node, N.Name):
+            return {node.id} - bound
+        if not dataclasses.is_dataclass(node):
+            return set()
+        own = set()
+        if isinstance(node, (N.Def, N.Module)):
+            own = {*(node.params or ()), *(d.name for d in (*node.where, *getattr(node, "decls", ())))}
+            own |= {getattr(i, "name", getattr(i, "id", None)) for i in getattr(node, "index", ()) or ()}
+        elif isinstance(node, N.Lambda):
+            own = {p for p in node.params if isinstance(p, str)}
+        elif isinstance(node, N.Binder):
+            own = {n for b in node.binds for n in getattr(b, "names", (getattr(b, "name", None),))}
+        return free([getattr(node, f.name) for f in dataclasses.fields(node)], bound | own)
+
+    def solve(node):
+        """A min or max over an unknown. One over an index, as in `min[i] v[i]`,
+        is only a reduction."""
+        return isinstance(node, N.Binder) and node.kind in ("argmin", "argmax", "min", "max") and (
+            not node.binds or any(isinstance(b, (N.BindType, N.BindRel)) or
+                                  isinstance(b, N.BindVar) and b.name in top for b in node.binds))
+
+    def read(s):
+        text = printer.to_ascii([s]).strip()
+        if isinstance(s, N.Strategy):
+            return Statement("solver", s.target, text)
+        if isinstance(s, N.TypeDecl):
+            return Statement("type", s.name, text)
+        if not isinstance(s, (N.Def, N.Module)):
+            return Statement("nameless", "", text)
+        within = [s]
+        if isinstance(s, N.Def) and s.params is None and s.index is None and solve(s.body):
+            top = s.body.body if solve(s.body.body) else s.body     # a game is one solve
+            within = [top.body, *top.constraints, *s.body.constraints, *s.where]
+        left, _, right = text.partition("=")
+        return Statement("function" if isinstance(s, N.Module) or s.params is not None else "value",
+                         s.name, right + " " + left[len(s.name):], free(s),
+                         {p.name for p in walk(s) if isinstance(p, N.Param)},
+                         any(solve(n) for part in within for n in walk(part)))
+    tree = parse(source)
+    top = {s.name for s in tree if isinstance(s, (N.Def, N.Module))}
+    return [read(s) for s in tree]
 
 
 def reaches(case, name):
@@ -159,10 +240,8 @@ def reaches(case, name):
         if n in seen or n not in case.defs:
             continue
         seen.add(n)
-        words = set(re.findall(r"[^\W\d]\w*", case.defs[n].text))
-        todo += words
-        # `@ ||y - X ?w||` makes w a name the rest of the program can use
-        todo += [d for d, v in case.defs.items() if words & set(re.findall(r"\?(\w+)", v.text))]
+        needs = case.defs[n].needs
+        todo += [*needs, *(d for d, v in case.defs.items() if needs & v.makes)]
     return seen
 
 
@@ -212,6 +291,7 @@ class Run:
     where: str = ""             # the hardware and software that ran it
     not_run: str = None         # why nothing ran
     no_build: object = None     # a Refusal or a Crash of the whole build
+    steps: dict = dataclasses.field(default_factory=dict)   # simulator -> [steps due, checked]
 
     def answered(self, name):
         return isinstance(self.answers.get(name), (Value, Solve))
@@ -334,6 +414,11 @@ class Remote:
     def whole(self, case, result):
         return every(case, result) if isinstance(result, Crash) else result
 
+    def statements(self, source):
+        """What sel's parser reads, or None if it cannot."""
+        result = self.apart.ask(self.name, "statements", source)
+        return result if isinstance(result, list) else None
+
     def run(self, case):
         return self.whole(case, self.apart.ask(self.name, "run", case))
 
@@ -380,7 +465,11 @@ class Sel:
         point = {}
         for k, v in w.values.items():
             point[k] = np.asarray(getattr(v, "coefficients", v), dtype=float)
-        return Solve(bool(w.converged), point, float(w.objective), float(w.violation or 0.0))
+        return Solve(bool(w.converged), point, float(w.objective),
+                     math.nan if w.violation is None else float(w.violation))
+
+    def statements(self, source):
+        return as_parsed(source)
 
     def run(self, case):
         if self.sel is None:
@@ -571,39 +660,43 @@ def built(root, backend):
 
 
 def older(program):
-    """What in its checkout this sel2metal build is older than, or None. The
-    compiler wrote what each object was made from beside it, in a .d file."""
+    """What is wrong with the age of this sel2metal build, or None. The compiler
+    wrote what each object was made from beside it, in a .d file; a build that
+    left no such record cannot be shown to be newer than its sources."""
     if not program.exists():
         return None
-    folder = program.parent.parent
-    made = [program, *program.parent.glob("sel2metal.wasm")]
-    sources, unknown = {"Makefile"}, not list(program.parent.glob("*.d"))
-    for o in program.parent.glob("*.o"):
-        origin = [f"src/{o.stem}", f"src/{o.stem}.cpp", f"portable/wasm/{o.stem}.cpp"]
-        if o.stem == "api" or not any((folder / x).is_file() for x in origin):
+    folder, beside = program.parent.parent, program.parent
+    made = [program, *beside.glob("sel2metal.wasm")]
+    sources, unknown, objects = {"Makefile"}, False, 0
+    for stem in sorted({f.stem for end in ("o", "d") for f in beside.glob(f"*.{end}")}):
+        origin = [f"src/{stem}", f"src/{stem}.cpp", f"portable/wasm/{stem}.cpp"]
+        if stem == "api" or not any((folder / x).is_file() for x in origin):
             continue                    # a test's or a tool's, not this program's
-        if o.with_suffix(".d").exists():
-            sources |= {w.rstrip(":") for w in o.with_suffix(".d").read_text().split()
+        objects += (beside / f"{stem}.o").exists()
+        if (beside / f"{stem}.d").exists():
+            sources |= {w.rstrip(":") for w in (beside / f"{stem}.d").read_text().split()
                         if re.match(r"(src|portable)/", w)}
         else:
             unknown = True
+    if not objects:
+        return "has no object files beside it, so its age against its sources is unknown"
     if unknown:
         for d in ("src", "portable"):
             sources |= {str(f.relative_to(folder)) for f in (folder / d).rglob("*") if f.is_file()}
     at = min(m.stat().st_mtime for m in made)
     for name in sorted(sources):
         if name != "Makefile" and not (folder / name).exists():
-            return f"{name}, which is gone"
+            return f"is older than {name}, which is gone"
         if (folder / name).exists() and (folder / name).stat().st_mtime > at:
-            return name
+            return f"is older than {name}"
     return None
 
 
 def stale(program):
     """How that is told, or None."""
-    source = older(program)
-    return source and (f"{'/'.join(program.parts[-3:])} is older than {source}: build it again "
-                       "(`make -B` if make finds nothing to do), or pass --allow-stale")
+    wrong = older(program)
+    return wrong and (f"{'/'.join(program.parts[-3:])} {wrong}: build it again "
+                      "(`make -B` if make finds nothing to do), or pass --allow-stale")
 
 
 def stale_builds(root):
@@ -668,22 +761,25 @@ class Sel2Metal:
         return self.ask(case, case.names)
 
     def ask(self, case, names, extra="", data=()):
-        """All the names at once; if that is refused, each alone, to see which.
+        """All the names at once; if that is refused, each alone, to see which. A
+        crash is every name's: what one of them does alone does not excuse it.
         The hardware was there at the start, so nothing here is `not run`."""
         code, out, err, arrays = self.call(case, names, extra, data)
         if code == 0:
             return self.parse(names, out, arrays)
         message = one_line(re.sub(r"^(refused|error): ", "", err.strip() or out.strip()))
-        if len(names) > 1:
+        # exit 2 is a refusal, and so is a syntax error, which has a place in the text
+        told = code == 2 or (code == 1 and re.match(r"error: line \d+", err))
+        if told and len(names) > 1:
             run = Run()
             for n in names:
                 one = self.ask(case, [n], extra, data)
                 run.answers.update(one.answers)
                 run.where = run.where or one.where
-            return run
-        # exit 2 is a refusal, and so is a syntax error, which has a place in the text
-        told = code == 2 or (code == 1 and re.match(r"error: line \d+", err))
-        return Run({n: Refusal(message) if told else Crash(f"crashed: {message or code}")
+            if any(not run.answered(n) for n in names):
+                return run
+            message = f"it refuses these together, though none alone: {message}"
+        return Run({n: Refusal(message) if told else Crash(f"crashed: {message or f'exit {code}'}")
                     for n in names}, where="" if told else self.name + ASSUMED + self.old)
 
     def asked_for(self, said):
@@ -746,15 +842,7 @@ class Sel2Metal:
         return extra, data
 
     def place(self, case, points):
-        run = self.ask(case, case.names, *self.with_starts(case, points, HOLD))
-        # its projection onto linear equalities may move a point; the objective
-        # there is then another point's, and `judge` is told so
-        for n, at in points.items():
-            a = run.answers.get(n)
-            if isinstance(a, Solve):
-                a.moved = any(np.shape(a.point.get(k)) != np.shape(v) or not np.allclose(
-                    a.point[k], v, rtol=1e-9, atol=1e-9) for k, v in at.items())
-        return run
+        return self.ask(case, case.names, *self.with_starts(case, points, HOLD))
 
     def resolve(self, case, points, name):
         """sel2metal refuses its own certificate when it finds a lower point
@@ -804,6 +892,11 @@ class Verilog:
             return
         if not self.root.is_dir():
             return
+        if "eval" in side or not side["float_check"].get("register"):
+            self.stop = Refusal("its sidecar gives " + ("an `eval`, which is asked anew at each step"
+                                if "eval" in side else "no float_check.register") +
+                                ": this check compares a register, over all the steps of one call")
+            return
         self.stop = self.build(case, folder)
         if self.stop:
             return
@@ -827,8 +920,6 @@ class Verilog:
                                {v: np.asarray(report["solved_constants"][k], dtype=float)
                                 for k, v in binds.items()})
         case.source = case.source.rstrip("\n") + f"\nverilog_answer = {call}\n"
-        case.defs = definitions(case.source)
-        case.names.append("verilog_answer")
 
     def run(self, case):
         if case.sidecar is None:
@@ -838,74 +929,80 @@ class Verilog:
         if self.stop:
             return Run(no_build=self.stop)
         name = case.sidecar["name"]
-        ran, skipped, wrong = self.simulate(name)
-        if not ran:
-            return Run(not_run="no Verilog simulator ran: " + "; ".join(skipped))
-        where = " and ".join(ran) + (f" ({'; '.join(skipped)})" if skipped else "")
-        if wrong:
-            return Run({"verilog_answer": Crash(wrong)}, where=where)
         with np.load(self.folder / f"{name}_traces.npz") as z:
             traces = {k: np.asarray(z[k], dtype=float) for k in z.files if k != "_meta"}
             meta = json.loads(str(z["_meta"]))
+        streams = [s["name"] if isinstance(s, dict) else s for s in case.sidecar.get("streams", [])]
+        fed = max({len(case.data[s]) for s in streams if np.ndim(case.data.get(s))} or {meta["steps"]})
+        steps, skipped, wrong = self.simulate(name, fed)
+        if not steps:
+            return Run(not_run="no Verilog simulator ran: " + "; ".join(skipped))
+        where = " and ".join(steps) + (f" ({'; '.join(skipped)})" if skipped else "")
+        said = lambda what: Run({"verilog_answer": what}, where=where, steps=steps)
+        if wrong:
+            return said(Crash(wrong))
         if not meta.get("aligned_with_sel"):
-            return Run({"verilog_answer": Refusal("its registers do not line up with sel's steps, "
-                                                  "so no value can be compared")}, where=where)
+            return said(Refusal("its registers do not line up with sel's steps, so no value can be "
+                                "compared"))
         register = case.sidecar["float_check"]["register"].split("__")[0]
         found = {tuple(map(int, k.split("__")[1:])): v for k, v in traces.items()
                  if k.split("__")[0] == register}
+        if not found:
+            return said(Crash(f"it gives no output for the register {register}"))
         out = np.full((len(next(iter(found.values()))),
                        *np.max(list(found), axis=0).astype(int) + 1), np.nan) \
             if () not in found else found[()]
         if () not in found:
             for index, v in found.items():
                 out[(slice(None), *index)] = v
-        streams = [s["name"] if isinstance(s, dict) else s for s in case.sidecar.get("streams", [])]
-        fed = {len(case.data[s]) for s in streams if np.ndim(case.data.get(s))}
-        due = max(fed or {meta["steps"]}) + bool(meta["includes_initial"])
+        due = fed + bool(meta["includes_initial"])
         if len(out) != due:
-            return Run({"verilog_answer": Crash(f"its output has {len(out)} steps, and its input "
-                                                f"makes {due}")}, where=where)
-        run = Run({"verilog_answer": Value(out, due)}, where=where)
+            return said(Crash(f"its output has {len(out)} steps, and its input makes {due}"))
+        run = said(Value(out, due))
         if self.solved:
             run.answers[self.solved[0]] = Solve(True, self.solved[1])
         return run
 
-    def simulate(self, name):
-        """(the simulators that ran, why others did not, the first bit that
-        is wrong). The testbench holds the word expected at every step, so
-        simulators that each match it match one another."""
+    def simulate(self, name, due):
+        """({each simulator here: [the steps due, the steps it checked]}, why
+        others did not run, the first thing that is wrong). The testbench holds
+        the word expected at every step, so simulators that each match it match
+        one another."""
         files = [str(self.folder / f"{name}.v"), str(self.folder / f"{name}_tb.v")]
-        ran, skipped, wrong = [], [], None
         obj = self.folder / "verilator"
         kernel = self.root / "node_modules" / "@owaveform" / "kernel"
-        for tool, commands in (
-                ("Icarus", [["iverilog", "-o", str(self.folder / "sim.vvp"), *files],
-                            ["vvp", str(self.folder / "sim.vvp")]]),
-                ("Verilator", [["verilator", "--binary", "--timing", "--top-module", "tb",
-                                "-Wno-fatal", "-j", "2", "--Mdir", str(obj), *files],
-                               [str(obj / "Vtb")]]),
-                ("owaveform", [["node", str(self.root / "src" / "verify_slice.mjs"), "build",
-                                str(self.folder), name]])):
-            if not shutil.which(commands[0][0]):
-                skipped.append(f"{tool} is not installed")
-                continue
-            if tool == "owaveform" and not kernel.is_dir():
-                skipped.append("owaveform is not installed in sel2rtl")
-                continue
+        tools = {
+            "Icarus": [["iverilog", "-o", str(self.folder / "sim.vvp"), *files],
+                       ["vvp", str(self.folder / "sim.vvp")]],
+            "Verilator": [["verilator", "--binary", "--timing", "--top-module", "tb",
+                           "-Wno-fatal", "-j", "2", "--Mdir", str(obj), *files], [str(obj / "Vtb")]],
+            "owaveform": [["node", str(self.root / "src" / "verify_slice.mjs"), "build",
+                           str(self.folder), name]]}
+        skipped = [f"{t} is not installed" for t, c in tools.items() if not shutil.which(c[0][0])]
+        steps = {t: [due, 0] for t, c in tools.items() if shutil.which(c[0][0])}
+        if "owaveform" in steps and not kernel.is_dir():
+            skipped.append("owaveform is not installed in sel2rtl")
+            del steps["owaveform"]
+        wrong = None
+        for tool in steps:
             try:
-                for c in commands:
+                for c in tools[tool]:
                     r = subprocess.run(c, capture_output=True, text=True, timeout=SECONDS)
                     if r.returncode:
                         break
-                text = r.stdout + r.stderr
+                code, text = r.returncode, r.stdout + r.stderr
             except subprocess.TimeoutExpired:
-                text = f"no verdict in {SECONDS} s"
-            ran.append(tool)
-            if not re.search(r"RTL OK: \d+ steps bit-exact", text):
-                bad = re.search(r"MISMATCH.*|RTL FAIL.*", text)
-                wrong = wrong or f"{tool}: {one_line(bad[0] if bad else text)[-160:]}; " \
-                                 "tolerance: bit for bit"
-        return ran, skipped, wrong
+                code, text = None, f"no verdict in {SECONDS} s"
+            ok = re.search(r"RTL OK: (\d+) steps bit-exact", text)
+            bad = re.search(r"MISMATCH.*|RTL FAIL.*", text)
+            if ok and not bad and code == 0:
+                steps[tool][1] = int(ok[1])
+                if int(ok[1]) != due:
+                    wrong = wrong or f"{tool}: its testbench checked {ok[1]} of the {due} steps"
+            else:
+                why = bad[0] if bad else f"exit {code} after {ok[0]}" if ok else text
+                wrong = wrong or f"{tool}: {one_line(why)[-160:]}; tolerance: bit for bit"
+        return steps, skipped, wrong
 
 
 # --- tolerances ---------------------------------------------------------------
@@ -969,6 +1066,32 @@ def coupled(text):
 
 # --- the comparison -----------------------------------------------------------
 
+class Due:
+    """Everything that has to be compared before a target may be called `same`,
+    written down before it runs: (name, what) -> [how many, how many were]. A
+    comparison marks what it did, and nothing else does, so what no rule
+    thought of is left unmarked."""
+
+    def __init__(self):
+        self.items = {}
+
+    def owe(self, name, what, count=1):
+        self.items.setdefault((name, what), [0, 0])[0] += int(count)
+
+    def mark(self, name, what, count=1):
+        self.items.setdefault((name, what), [0, 0])[1] += int(count)
+
+    def missing(self, name):
+        mine = {what: c for (n, what), c in self.items.items() if n == name}
+        return [f"{what} ({done} of {of})" if of > 1 else what
+                for what, (of, done) in mine.items() if of != done] if mine else ["everything"]
+
+
+# what a certified solve owes
+VERDICT, WHOLE, OBJECTIVE = "verdict", "whole solution", "objective at its solution"
+MET, MINIMUM = "constraints at its solution", "minimum"
+
+
 @dataclasses.dataclass
 class Finding:
     """What came of comparing one name."""
@@ -979,6 +1102,12 @@ class Finding:
     rests: str = ""         # why it was not compared at all
     alone: bool = False     # one reference stands for it, not two
     must: str = ""          # a line that lists it has to say this
+    bounded: bool = False   # one that lists it has to bound the objective
+    then: str = ""          # what it is once some target was compared with it
+
+
+def unchecked(name, why, then=""):
+    return Finding(UNCHECKED, f"{name}: not compared: {why}", name, rests=why, then=then)
 
 
 @dataclasses.dataclass
@@ -987,7 +1116,7 @@ class Line:
     status: str
     detail: str = ""
     parts: list = dataclasses.field(default_factory=list)       # each Finding that is not right
-    same: int = 0                                               # how many answers are
+    same: list = dataclasses.field(default_factory=list)        # the names that are
     limits: list = dataclasses.field(default_factory=list)
     unanswered: list = dataclasses.field(default_factory=list)
     skipped: list = dataclasses.field(default_factory=list)
@@ -1015,17 +1144,19 @@ def summed(found, reference=""):
     ranked = sorted(within, key=lambda x: -len(within[x]))
     told = "".join(f", tolerance {x}" if x == ranked[0] else f", {x} for {', '.join(within[x])}"
                    for x in ranked)
-    line = Line(top.status, top.detail, wrong, len(same), ranked,
-                [f.name for f in found if f.status == NO_ANSWER and not f.rests],
+    line = Line(UNCHECKED if top.status == OUTSIDE else top.status, top.detail,
+                wrong + [f for f in found if f.status == UNCHECKED], [f.name for f in same], ranked,
+                [f.name for f in found if f.status == NO_ANSWER],
                 [f"{f.name} ({f.rests})" for f in found if f.rests])
     more = []
     rest = sum(f.status == top.status for f in (wrong if top in wrong else found)) - 1
-    if top.status == SAME:
-        more = [f"{len(same)} answer{'s' * (len(same) != 1)}{told}"]
-    elif top.status != NO_ANSWER:
+    if top.status in (OTHER, REFUSED, DIFFERENT):
         more = [top.detail + (f" (and {rest} more)" if rest else "")]
         if same and top.status == REFUSED:
             more += [f"the other {len(same)} {'is' if len(same) == 1 else 'are'} the same{told}"]
+    elif same:
+        more = [f"{len(same)} answer{'s' * (len(same) != 1)}"
+                f"{' the same' * (top.status != SAME)}{told}"]
     alone = [f.name for f in same if f.alone]
     if alone:
         more += [f"one reference ({reference})" if reference else
@@ -1042,9 +1173,9 @@ def show(x):
     return format(float(x), ".12g")
 
 
-def compare_values(name, got, want, tol, absolute=False):
+def compare_values(name, got, want, tol, absolute=False, due=None):
     """The first element that is not the same, or None. `tol` is a share of
-    max(1, |want|), or of nothing for an absolute one."""
+    max(1, |want|), or of nothing for an absolute one. Marks in `due` what was."""
     got, want = np.asarray(got, dtype=float), np.asarray(want, dtype=float)
     if got.shape != want.shape:
         return Finding(DIFFERENT, f"{name} has shape {got.shape}, the reference {want.shape}")
@@ -1052,6 +1183,9 @@ def compare_values(name, got, want, tol, absolute=False):
         finite = np.isfinite(want) & np.isfinite(got)
         near = np.abs(got - want) <= tol * (1.0 if absolute else np.maximum(1.0, np.abs(want)))
     alike = np.where(finite, near, (got == want) | (np.isnan(got) & np.isnan(want)))
+    if due:
+        due.mark(name, "shape")
+        due.mark(name, "elements", alike.sum())
     if alike.all():
         return None
     at = tuple(int(i) for i in np.argwhere(~alike)[0])
@@ -1067,6 +1201,13 @@ def close(a, b, tol):
     if not (math.isfinite(a) and math.isfinite(b)):
         return a == b or (a != a and b != b)
     return abs(a - b) <= tol * max(1.0, abs(b))
+
+
+def moved(answer, at):
+    """Did a reference judge another point than this one? sel2metal projects a
+    start onto the linear equalities."""
+    return any(np.shape(answer.point.get(k)) != np.shape(v) or not np.allclose(
+        answer.point[k], v, rtol=1e-9, atol=1e-9) for k, v in at.items())
 
 
 class Comparison:
@@ -1122,28 +1263,37 @@ class Comparison:
             return Finding(DIFFERENT, f"{name}: it reports {said(got.verdict)}, objective "
                            f"{show(got.objective) if got.objective is not None else 'unstated'}; "
                            f"the reference reports {said(want.verdict)}, objective "
-                           f"{show(want.objective)}")
+                           f"{show(want.objective)}", bounded=True)
+        self.due.mark(name, VERDICT)
         if not got.verdict:
             return Finding(NO_ANSWER)
         if what := self.lacks(name, got, want):
             return Finding(REFUSED if target == "verilog" else DIFFERENT,
                            f"{name}: it reports an answer, but {what}")
+        self.due.mark(name, WHOLE)
         tol = self.tolerance(target, name, "objective")
-        there = self.placed.answers.get(name)
+        there = self.placed(ref).answers.get(name)
         if not isinstance(there, Solve):
             return Finding(DIFFERENT, f"{name}: its solution cannot be put into the reference: "
                                       f"{there.reason if there else 'no such selection'}")
-        moved = getattr(there, "moved", False)
         reported = got.objective if got.objective is not None else there.objective
         if not close(reported, there.objective, tol):
             return Finding(DIFFERENT, f"{name}: objective {show(reported)} reported, "
                            f"{show(there.objective)} in the reference at its solution, "
                            f"tolerance {tol:g} of max(1, |reference|)")
-        broken = got.violation if moved else there.violation
-        if not broken <= FEASIBLE:
-            return Finding(DIFFERENT, f"{name}: a constraint is missed by {broken:.3g} at its "
-                                      f"solution, reference 0, tolerance {FEASIBLE:g}")
+        self.due.mark(name, OBJECTIVE)
+        # the target's own word for its constraints is not enough, nor is that
+        # of a reference which moved the solution before it looked
+        for r in [ref, *(r for r in self.references if r is not ref)]:
+            held = self.placed(r).answers.get(name)
+            if isinstance(held, Solve) and not moved(held, points[name]):
+                if not held.violation <= FEASIBLE:
+                    return Finding(DIFFERENT, f"{name}: a constraint is missed by {held.violation:.3g} "
+                                   f"at its solution, reference 0, tolerance {FEASIBLE:g}")
+                self.due.mark(name, MET)
+                break
         if any(close(reported, o.objective, tol) for o in own.values() if o.verdict):
+            self.due.mark(name, MINIMUM)
             return Finding(SAME, limit=limit(tol))
         why = []
         for r in self.judges:
@@ -1165,6 +1315,7 @@ class Comparison:
                     return Finding(DIFFERENT, f"{name}: objective {show(reported)}, reference "
                                    f"{show(want.objective)}, tolerance {tol:g}: another minimum, "
                                    "and the program says its minimum is unique")
+                self.due.mark(name, MINIMUM)
                 return Finding(OTHER, f"{name}: objective {show(reported)}, reference "
                                       f"{show(want.objective)}; {r.name} certifies it",
                                limit=limit(tol))
@@ -1172,31 +1323,61 @@ class Comparison:
                        f"{show(want.objective)}, tolerance {tol:g} of max(1, |reference|); "
                        + "; ".join(why))
 
+    def owed(self, serving):
+        """All that has to be compared of a target. A chip's steps are added
+        by its own run, which counts them before it starts a simulator."""
+        due = Due()
+        for n in self.case.names:
+            want = self.runs[serving[n].name].answers[n] if n in serving else None
+            if isinstance(want, Solve):
+                for what in [VERDICT] + [WHOLE, OBJECTIVE, MET, MINIMUM] * want.verdict:
+                    due.owe(n, what)
+            elif isinstance(want, Value):
+                due.owe(n, "shape")
+                due.owe(n, "elements", np.size(want.value))
+        return due
+
+    def simulated(self, run):
+        """The steps that each simulator owes for a chip's answer, and did."""
+        chip = "verilog_answer" if "verilog_answer" in self.case.names else next(iter(run.answers), "")
+        for tool, (steps, done) in (run.steps or {"any simulator": (1, 0)}).items():
+            self.due.owe(chip, f"steps in {tool}", steps)
+            self.due.mark(chip, f"steps in {tool}", done)
+
     def check(self, target, run, serving, both, solves_only=False):
         """A Finding for each name of `run` against the references. serving:
         name -> the reference that stands for it. both: what two stand for."""
         case, found = self.case, []
+        if target == "verilog":
+            self.simulated(run)
         points = {n: a.point for n, a in run.answers.items()
                   if isinstance(a, Solve) and a.verdict and n in serving
                   and self.runs[serving[n].name].answers[n].verdict
                   and not self.lacks(n, a, self.runs[serving[n].name].answers[n])}
         placed = {}
+
+        def put(ref):
+            """The program as this reference has it with the target's solutions in it."""
+            if ref.name not in placed:
+                placed[ref.name] = ref.place(case, points) if points else self.runs[ref.name]
+            return placed[ref.name]
+        self.placed = put
         for n in case.names:
-            ref = serving.get(n)
-            if ref and ref.name not in placed:
-                needs = {k: p for k, p in points.items() if serving[k] is ref}
-                placed[ref.name] = ref.place(case, needs) if needs else self.runs[ref.name]
-            self.placed = placed[ref.name] if ref else None
-            f = self.one(target, run, ref, n, points, solves_only)
+            f = self.one(target, run, serving.get(n), n, points, solves_only)
             if f:
                 f.name, f.alone = n, n not in both
                 found.append(f)
+            elif not solves_only:
+                found.append(unchecked(n, "nothing came of it"))
+        for i, f in enumerate(found):
+            if f.status in (SAME, OTHER, NO_ANSWER) and (left := self.due.missing(f.name)):
+                found[i] = unchecked(f.name, "never looked at: " + ", ".join(left))
         return found
 
     def one(self, target, run, ref, n, points, solves_only):
         case, got = self.case, run.answers.get(n)
-        if n not in run.answers and target == "verilog":
-            return Finding(NO_ANSWER, rests="not in the Verilog")
+        if n not in run.answers and target == "verilog" and n != "verilog_answer":
+            return Finding(OUTSIDE, rests="not in the Verilog")
         if ref is None:
             return Finding(DIFFERENT, f"{n}: it gives an answer that both references refuse") \
                 if isinstance(got, (Value, Solve)) else \
@@ -1225,9 +1406,9 @@ class Comparison:
         open_ = [s for s, a in behind.items()
                  if (not a.verdict if target == "verilog" else s not in points)]
         if open_:
-            return Finding(NO_ANSWER, rests=f"rests on {', '.join(open_)}")
+            return unchecked(n, f"rests on {', '.join(open_)}")
         if behind:
-            want = self.placed.answers[n]
+            want = self.placed(ref).answers[n]
         if not isinstance(want, Value):
             return Finding(DIFFERENT, f"{n}: the reference cannot evaluate it at its solution: "
                            + getattr(want, "reason", "it gives a solve"))
@@ -1238,15 +1419,17 @@ class Comparison:
                 self.notes.append(f"steps verilog was fed past the end of the reference's answer, "
                                   f"which are not compared: {len(out) - len(wanted)}")
                 out = out[:len(wanted)]
-            return compare_values(n, out, wanted, bound, True) or Finding(SAME, limit=limit(bound, True))
+            return compare_values(n, out, wanted, bound, True, self.due) or \
+                Finding(SAME, limit=limit(bound, True))
         tol = self.tolerance(target, n)
-        return compare_values(n, got.value, want.value, tol) or Finding(SAME, limit=limit(tol))
+        return compare_values(n, got.value, want.value, tol, due=self.due) or \
+            Finding(SAME, limit=limit(tol))
 
     # the whole case
 
     def go(self):
         case, refs = self.case, self.references
-        self.unread = []
+        self.unread, self.loose = [], list(case.loose)
         for r in refs:
             run = self.runs[r.name] = r.run(case)
             self.unread += [n for n in case.names if run.answers.get(n) == NOTHING]
@@ -1258,10 +1441,11 @@ class Comparison:
         both = [n for n in case.names if all(run.answered(n) for run in runs)]
         self.refer(runs, both)
         self.agreed = bool(answered) and all(self.lines[r.name].status in (
-            SAME, OTHER, NO_ANSWER, REFUSED) for r in refs)
+            SAME, OTHER, NO_ANSWER, UNCHECKED, REFUSED) for r in refs)
         for t in self.targets:
             if self.quick and t.name != self.quick:
                 continue
+            self.due = self.owed(serving)
             if answered and not self.agreed:
                 self.runs[t.name] = Run(not_run="the references disagree, so nothing could judge it")
             else:
@@ -1277,13 +1461,36 @@ class Comparison:
             else:
                 self.lines[t.name] = summed(self.check(t.name, run, serving, both),
                                             answered[0].name if len(answered) == 1 else "")
+        self.settle()
         return self
+
+    def settle(self):
+        """What only one reference answers was compared if a target agreed with
+        it. Then say which parts of the program nothing here was compared by."""
+        case, refs = self.case, [r.name for r in self.references]
+        same = {n for t, line in self.lines.items() if t not in refs for n in line.same + line.unanswered}
+        for r in refs:
+            if self.agreed and any(f.then and f.name in same for f in self.found[r]):
+                self.lines[r] = summed([Finding(f.then, name=f.name, alone=True)
+                                        if f.then and f.name in same else f for f in self.found[r]])
+        if case.only is not None:
+            return
+        read = set().union(*(reaches(case, n) for n in case.names))
+        for n, d in case.defs.items():
+            if n not in read and n not in case.names:
+                self.loose.append(f"{n}: not compared: it is " + (
+                    "a function" if d.kind == "function" else "not a number or an array") +
+                    ", and nothing that has an answer uses it")
+        inner = [n for n, d in case.defs.items() if d.inner and n in read]
+        if inner:
+            self.notes.append("a solve inside an expression has no name to ask a verdict by, so it "
+                              f"is compared by value only: in {', '.join(inner)}")
 
     def refer(self, runs, both):
         """The lines of the two references: each one's own refusals and crashes,
         and what each finds in the other's answers."""
         first, second = self.references
-        found = {}
+        found = self.found = {}
         for r, run in zip(self.references, runs):
             found[r.name] = []
             for n in self.case.names:
@@ -1293,7 +1500,8 @@ class Comparison:
                                                  f"{n}: {a.reason}", n))
                 elif a is not None and n not in both:
                     solved = isinstance(a, Value) or a.verdict
-                    found[r.name].append(Finding(SAME if solved else NO_ANSWER, name=n, alone=True))
+                    found[r.name].append(unchecked(n, f"only {r.name} answers it",
+                                                   SAME if solved else NO_ANSWER))
         if both:
             ahead = self.pair(second, first, both)
             wrong = {f.name for f in ahead if f.status == DIFFERENT}
@@ -1311,9 +1519,10 @@ class Comparison:
                 Line(REFUSED, "the program defines nothing that has an answer")
         for r, other in zip(self.references, reversed(self.references)):
             if self.lines[other.name].status == DIFFERENT and both and (
-                    not found[r.name] or self.lines[r.name].status in (SAME, NO_ANSWER)) and \
+                    not found[r.name] or self.lines[r.name].status in (SAME, NO_ANSWER, UNCHECKED)) and \
                     self.lines[other.name].detail != UNLIKE.format(r.name):
-                self.lines[r.name] = Line(DIFFERENT, UNLIKE.format(other.name))
+                self.lines[r.name] = Line(DIFFERENT, UNLIKE.format(other.name), [
+                    p for p in self.lines[r.name].parts if p.status == UNCHECKED])
 
     def pair(self, who, ref, names, solves_only=False):
         """One reference held to the other, over the names both answer."""
@@ -1321,8 +1530,10 @@ class Comparison:
         self.case.names, self.case.defs, self.judges = names, case.defs, [ref]
         run = self.runs[who.name]
         run = dataclasses.replace(run, answers={n: run.answers[n] for n in names})
+        serving = {n: ref for n in names}
+        self.due = self.owed(serving)
         try:
-            return self.check(who.name, run, {n: ref for n in names}, names, solves_only)
+            return self.check(who.name, run, serving, names, solves_only)
         finally:
             self.case, self.judges = case, self.references
 
@@ -1341,6 +1552,20 @@ class Comparison:
 
 # --- the verdict on a case ----------------------------------------------------
 
+def lists(text, part):
+    """Does a known line's text list this difference? A verdict is listed with
+    its objective: `f: it reports no answer, objective 0 within 1e-6`."""
+    if m := re.fullmatch(r"(.*\bobjective) (\S+) within (\S+)", text):
+        said = re.search(re.escape(m[1]) + r" ([^\s;,]+)", part.detail)
+        try:
+            return bool(said) and abs(float(said[1]) - float(m[2])) <= float(m[3])
+        except ValueError:                  # it states none
+            return False
+    crash = re.search(r"crashed: (?:\S+\s?){1,4}", part.detail)     # its kind is not enough
+    return text in part.detail and part.must in text and not part.bounded and \
+        (not crash or crash[0].strip() in text)
+
+
 def failures(comparison, known, required):
     """(why the case fails, the known lines it used)"""
     case, lines, out, used = comparison.case, comparison.lines, [], set()
@@ -1351,7 +1576,7 @@ def failures(comparison, known, required):
         cannot hide another."""
         left = list(parts)
         for k in (k for k in known if k[:2] == (case.id, target)):
-            hits = [p for p in parts if k[2] in p.detail and p.must in k[2]]
+            hits = [p for p in parts if lists(k[2], p)]
             if hits:
                 used.add(k)
             if len(hits) > 1:
@@ -1362,7 +1587,7 @@ def failures(comparison, known, required):
 
     def told(what, target, left):
         """`what`, and which part is not listed when others are."""
-        some = len(left) < len(lines[target].parts)
+        some = len(left) < sum(p.status != UNCHECKED for p in lines[target].parts)
         return what + (f"; not listed: {'; '.join(p.detail for p in left)}" if some else "")
 
     for t in [*comparison.references, *comparison.targets]:
@@ -1383,7 +1608,8 @@ def failures(comparison, known, required):
             out.append(f"the reference {t} did not run")
             disagree = True
         elif f.status in (DIFFERENT, REFUSED) and f.detail not in [UNLIKE.format(r) for r in refs]:
-            left = unlisted(t, f.parts or [Finding(f.status, f.detail)])
+            left = unlisted(t, [p for p in f.parts if p.status != UNCHECKED] or
+                            [Finding(f.status, f.detail)])
             if any(p.status == DIFFERENT for p in left):
                 out.append(told("the references disagree", t, left))
                 disagree = True
@@ -1391,15 +1617,22 @@ def failures(comparison, known, required):
                 out.append(told(f"{t} refuses it, so only one reference answers"
                                 if any(lines[r].status != REFUSED for r in refs)
                                 else "both references refuse it", t, left))
+    # what the references could not compare is the case's; more than that is a target's
+    whole = list(dict.fromkeys([*comparison.loose, *(
+        p.detail for r in refs for p in lines[r].parts if p.status == UNCHECKED)]))
+    out += [p.detail for p in unlisted(ALL, [Finding(UNCHECKED, w) for w in whole])]
     good = False
     for t, f in lines.items():
         if t in refs:
             continue
-        left = unlisted(t, f.parts)
+        left = unlisted(t, [p for p in f.parts if p.detail not in whole])
+        out += [f"{t}: {p.detail}" for p in left if p.status == UNCHECKED]
+        if f.status == UNCHECKED and not f.parts:
+            out.append(f"{t} was compared in nothing")
         wrong = [p for p in left if p.status == DIFFERENT]
         refused = [p for p in left if p.status == REFUSED]
         if wrong:
-            out.append(told(f"{t} is different", t, left))
+            out.append(told(f"{t} is different", t, [p for p in left if p.status != UNCHECKED]))
         elif f.same and f.status != REFUSED:
             good = True
         if t in required and f.status == NOT_RUN:
@@ -1407,8 +1640,9 @@ def failures(comparison, known, required):
         elif t in required and refused:
             out.append(f"{t} is required and refused: {refused[0].detail}")
     if not good and not disagree:
-        what = "no other target answered" if any(lines[r].same for r in refs) or any(
-            lines[r].status not in (NO_ANSWER, NOT_RUN) for r in refs) else "nothing was answered"
+        what = "no other target answered" if any(
+            SAME in (f.status, f.then) or f.status in (OTHER, REFUSED, DIFFERENT)
+            for r in refs for f in comparison.found[r]) else "nothing was answered"
         if unlisted(ALL, [Finding(DIFFERENT, what)]):
             out.append(what)
     return list(dict.fromkeys(out)), used
@@ -1428,6 +1662,12 @@ def read_known(path):
             raise Usage(f"{path}:{i}: write it as `case | target | what is reported | why it is listed`")
         if parts[1] not in [*REFERENCES, *TARGETS, ALL]:
             raise Usage(f"{path}:{i}: there is no target '{parts[1]}'")
+        if m := re.search(r"\bobjective \S+ within (\S+)$", parts[2]):
+            positive(m[1], f"{path}:{i}: the bound")
+        elif "it reports" in parts[2]:
+            raise Usage(f"{path}:{i}: end it with `objective X within E`, so that it lists that one only")
+        if re.search(r"crashed: \w+$", parts[2]):
+            raise Usage(f"{path}:{i}: give the crash's message, and not only its kind")
         out.append(parts)
     return out
 
@@ -1635,7 +1875,13 @@ class Command:
         for t in self.required - set(TARGETS):
             raise Usage(f"there is no target '{t}': {', '.join(TARGETS)}")
 
+    def read(self, case):
+        """The case's statements, from sel's parser: it decides what they are."""
+        case.read(next(filter(None, (r.statements(case.source) for r in self.references
+                                     if hasattr(r, "statements"))), None) or as_text(case.source))
+
     def compare(self, case, quick=None):
+        self.read(case)
         what = draws(case.source)
         if what:
             raise Usage(f"{case.id}: the program has {what}, which differs between builds: "
@@ -1647,6 +1893,7 @@ class Command:
             for t in self.targets:
                 if isinstance(t, Verilog):
                     t.prepare(case, pathlib.Path(tmp) / "verilog")
+                    self.read(case)             # it may have added verilog_answer
             return Comparison(case, self.references, self.targets, self.tolerances, quick).go()
 
     def shrunk(self, case, comparison):
@@ -1694,7 +1941,7 @@ class Report:
 
     def print(self, brief):
         """All of it, or only what is not `same`."""
-        odd = {t for t, f in self.lines.items() if f.status in (OTHER, DIFFERENT)
+        odd = {t for t, f in self.lines.items() if f.status in (OTHER, UNCHECKED, DIFFERENT)
                or f.unanswered or f.skipped or t in {k[1] for k in self.used}
                or (self.why and t in REFERENCES and f.status != SAME)}
         if brief and not odd and not self.why and not self.notes and not self.used:
@@ -1705,10 +1952,11 @@ class Report:
                 on = f" [{self.where[t]}]" if not brief and self.where.get(t) else ""
                 print(f"  {f.status:<14}{t:<14}{f.detail}{on}")
                 for p in [p for p in f.parts if p.detail not in f.detail
-                          and (p.status == DIFFERENT or t in REFERENCES)]:
+                          and p.status != UNCHECKED and (p.status == DIFFERENT or t in REFERENCES)]:
                     print(f"  {'':<14}{'':<14}and {p.detail}")
         if self.unread and not brief:
-            print(f"  not compared, as not a number or an array: {', '.join(self.unread)}")
+            print(f"  not a number or an array, so compared only through what uses it: "
+                  f"{', '.join(self.unread)}")
         for note in self.notes:
             print(f"  note: {note}")
         for k in sorted(self.used):

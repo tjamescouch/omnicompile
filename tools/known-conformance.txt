@@ -9,18 +9,21 @@
 
 # --- metal-f32 gives no answer on a constrained solve: a limit of float32 ---
 
-select/simplex-projection | metal-f32 | f: it reports no answer | float32 meets the constraints to 2.7e-5, where 1e-6 is asked
+select/simplex-projection | metal-f32 | f: it reports no answer, objective 0.12 within 1e-3 | float32 meets the constraints to 2.7e-5, where 1e-6 is asked
 
 # --- metal-f32 gives no answer, and the solve has NO constraint ---
 
-function/vector-valued | metal-f32 | g: it reports no answer | Newton stops at a gradient of 2.5e-5, which float32 does not take lower
-select/nested | metal-f32 | fit: it reports no answer | the outer Newton stops at a gradient of 3.5e-5, which float32 does not take lower
+function/vector-valued | metal-f32 | g: it reports no answer, objective 0 within 1e-6 | Newton stops at a gradient of 2.5e-5, which float32 does not take lower
+function/vector-valued | metal-f32 | at: not compared: rests on g | g has no answer there, as above
+select/nested | metal-f32 | fit: it reports no answer, objective 0 within 1e-6 | the outer Newton stops at a gradient of 3.5e-5, which float32 does not take lower
 
 # --- no build has an answer, so nothing is compared ---
 
 root/closest-point | all | nothing was answered | the suite expects no answer: x = 1 and x = 2 cannot both hold
 root/no-root | all | nothing was answered | the suite expects no answer: x^2 = -1 has no real root
 function/poisson-on-a-rectangle | all | nothing was answered | every build stops short of a certified root; the suite checks its values, and this list leaves them unchecked
+function/poisson-on-a-rectangle | all | centre: not compared: rests on r | r has no answer, as above
+function/poisson-on-a-rectangle | all | edge: not compared: rests on r | r has no answer, as above
 
 # --- sel2metal on cpu does not have it, so sel is the only reference ---
 
@@ -31,17 +34,18 @@ values/sort | cpu | b: unknown name 'sort' | sel2metal has no sort
 
 # --- faults in sel compile, each tagged in sel's owl/components/compiler.md ---
 
-function/domain-in-the-type | sel compile | mid: crashed: TypeError | it cannot call a solved function by name
-function/isoperimetric | sel compile | mid: crashed: TypeError | it cannot call a solved function by name
-function/natural-boundary | sel compile | mid: crashed: TypeError | it cannot call a solved function by name
-function/natural-boundary | sel compile | end: crashed: TypeError | it cannot call a solved function by name
-function/poisson-1d | sel compile | mid: crashed: TypeError | it cannot call a solved function by name
-function/poisson-1d | sel compile | quarter: crashed: TypeError | it cannot call a solved function by name
-function/type-beats-the-integral | sel compile | far: crashed: TypeError | it cannot call a solved function by name
-function/vector-valued | sel compile | at: crashed: TypeError | it cannot call a solved function by name
-refusal/calling-a-number | sel compile | crashed: TypeError | it crashes where it should refuse
-refusal/cyclic-definition | sel compile | crashed: RecursionError | it crashes where it should refuse
-refusal/recurrence-without-a-base | sel compile | crashed: RecursionError | it crashes where it should refuse
-root/outer-selection-through-a-root | sel compile | fit: it reports no answer | it stops at a wrong point when it differentiates through a root
+function/domain-in-the-type | sel compile | mid: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+function/isoperimetric | sel compile | mid: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+function/natural-boundary | sel compile | mid: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+function/natural-boundary | sel compile | end: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+function/poisson-1d | sel compile | mid: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+function/poisson-1d | sel compile | quarter: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+function/type-beats-the-integral | sel compile | far: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+function/vector-valued | sel compile | at: crashed: TypeError: 'dict' object is not callable | it cannot call a solved function by name
+refusal/calling-a-number | sel compile | crashed: TypeError: 'float' object is not callable | it crashes where it should refuse
+refusal/cyclic-definition | sel compile | crashed: RecursionError: maximum recursion depth exceeded | it crashes where it should refuse
+refusal/recurrence-without-a-base | sel compile | crashed: RecursionError: maximum recursion depth exceeded | it crashes where it should refuse
+root/outer-selection-through-a-root | sel compile | fit: it reports no answer, objective 0.27989 within 1e-3 | it stops at a wrong point when it differentiates through a root
+root/outer-selection-through-a-root | all | fit: not compared: only sel answers it | as the next line says
 root/outer-selection-through-a-root | all | no other target answered | sel compile is wrong here, and sel2metal refuses it on every backend
 values/indexing | sel compile | c has shape (0,), the reference (3,) | a slice with a negative end compiles to an empty array

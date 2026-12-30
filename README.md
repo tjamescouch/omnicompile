@@ -112,7 +112,9 @@ note: a tolerance is a share of max(1, |reference|), so a value much smaller tha
 PASS
 ```
 
-Only `same` and `other minimum` count as an answer. A target that is `refused` or `not run` never counts as agreeing, and `--require metal-f32` makes either a failure for that target. A solve that no target could do is `no answer`, the values that rest on it are named as `not compared`, and a program in which nothing was answered fails.
+Everything a target owes is written down before it runs: each definition, element, solution, constraint and simulated step. It is `same` only if all of it was compared. If not, it is `unchecked`, the report names what is missing, and the command fails.
+
+Only `same` and `other minimum` count as an answer. A target that is `refused` or `not run` never counts as agreeing, and `--require metal-f32` makes either a failure for that target. A solve that every target agrees has no answer is `no answer`, and the values that rest on it are `unchecked`. A program in which nothing was answered fails. A solve inside an expression has no name to ask a verdict by: it is compared by value only, and a note says where.
 
 ```sh
 python3 tools/compare.py fit.sel --data in.npz --sidecar chip.json  # with inputs, and Verilog
@@ -121,9 +123,9 @@ python3 tools/compare.py --suite ../sel/conformance/suite.json \
     --known tools/known-conformance.txt                             # every shared case
 ```
 
-`--known` takes a list of differences that do not fail. Each line gives the case, the target, what is reported and why it is listed. A line covers one difference only, and fails once that difference is gone. [`tools/known-conformance.txt`](tools/known-conformance.txt) is the list for the shared cases.
+`--known` takes a list of differences that do not fail. Each line gives the case, the target, what is reported and why it is listed. A line covers one difference only, and fails once that difference is gone. A verdict is listed with a bound on its objective, such as `f: it reports no answer, objective 0 within 1e-6`, and a crash with its message. The target `all` lists what no build could compare. [`tools/known-conformance.txt`](tools/known-conformance.txt) is the list for the shared cases.
 
-It needs Python 3 with `numpy`, `jax`, `scipy` and `z3-solver`, and checkouts of [`sel`](https://github.com/tjamescouch/sel), [`sel2metal`](https://github.com/tjamescouch/sel2metal) and [`sel2rtl`](https://github.com/tjamescouch/sel2rtl) beside this one, or in `--compilers DIR`. Build `sel2metal` first: `make` for the cpu and Metal targets, and `make WASM=1 EIGEN=DIR build-wasm/sel2metal.js` for WebAssembly, where `DIR` holds `Eigen/Dense`. A build older than its sources is a failure; `--allow-stale` runs it anyway, and the output says so. Verilog needs Icarus or Verilator.
+It needs Python 3 with `numpy`, `jax`, `scipy` and `z3-solver`, and checkouts of [`sel`](https://github.com/tjamescouch/sel), [`sel2metal`](https://github.com/tjamescouch/sel2metal) and [`sel2rtl`](https://github.com/tjamescouch/sel2rtl) beside this one, or in `--compilers DIR`. Build `sel2metal` first: `make` for the cpu and Metal targets, and `make WASM=1 EIGEN=DIR build-wasm/sel2metal.js` for WebAssembly, where `DIR` holds `Eigen/Dense`. A build older than its sources, or without its object files beside it to tell, is a failure; `--allow-stale` runs it anyway, and the output says so. Verilog needs Icarus or Verilator, and a sidecar that names a `float_check.register`.
 
 ## Audit
 

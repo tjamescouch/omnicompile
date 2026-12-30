@@ -7,6 +7,10 @@ engineering doctrine, five-stage compilation discipline, and adaptive defect-tri
 - [pipeline-stages](components/pipeline-stages.md) - the five ordered compilation stages, differential-fuzzing gates, formal-proof gates, and cross-tier parity dashboard
 - [standing-defect-patrol](components/standing-defect-patrol.md) - adaptive standing order routing core compiler/math defects and leaf/UI defects across model tiers without workspace collisions
 
+## behaviors
+
+- [compare-targets](behaviors/compare-targets.md) - compiles one program for every target and checks that the answers are the same
+
 ## constraints
 
 see [constraints.md](constraints.md)

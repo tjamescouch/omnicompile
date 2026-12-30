@@ -64,6 +64,15 @@ Omnicompilation ships **zero runtime**: the `.sel` equation is Differentiable Ma
 - [`owl/components/standing-defect-patrol.md`](owl/components/standing-defect-patrol.md) — adaptive Carbon / Hydrogen / Neon defect-triage standing order
 - [`owl/constraints.md`](owl/constraints.md) — target priority, MIT licensing, branch protection, and visual README rules
 
+## Audit
+
+```sh
+python3 tools/audit.py              # every covered repository, about two minutes
+python3 tools/audit.py sel sel2rtl  # only these
+```
+
+Prints a dated report of each repository's missing `owl/product.md`, broken relative links, orphan `.md` files, failing CI and open `owl/` gaps. It needs Python 3 and `git`, reads public data without a token, and changes nothing. GitHub allows 60 anonymous API reads an hour and a full run uses about 50, so a second run within the hour lists CI as unread.
+
 ## License
 
 [MIT](LICENSE).

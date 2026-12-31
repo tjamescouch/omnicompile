@@ -234,7 +234,10 @@ def ci(name, branch, head):
             return run["head_sha"] == sha and (where != branch or run["head_branch"] == branch)
 
         mine = [r for r in runs if here(r)]
-        if full and not mine:
+        # A full page can hold one workflow of this commit and leave another
+        # workflow's run of the same commit off the page. Ask by commit whenever
+        # the page is full, not only when this commit is missing entirely.
+        if full:
             try:
                 mine = [r for r in get(f"/repos/{OWNER}/{name}/actions/runs?head_sha={sha}"
                                        "&per_page=100")["workflow_runs"] if here(r)]

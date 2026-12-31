@@ -261,14 +261,32 @@ def draws(source):
 # --- answers ------------------------------------------------------------------
 
 def numeric(x):
-    """An answer as float64, or as complex128 if any imaginary part in it is not
+    """An answer as an integer array, float64, or complex128.
+
+    Integers stay integers: float64 cannot tell 2^53 from 2^53+1, and sel keeps
+    those apart. A complex value is kept only if some imaginary part is not
     exactly zero. Every answer is converted here, so that no part is dropped."""
     if x is None:
         raise TypeError("there is no number")       # numpy would make it nan
     x = np.asarray(x)
+    if x.dtype.kind == "b":
+        return x.astype(float)
     if np.iscomplexobj(x) and not np.all(x.imag == 0):
         return x.astype(complex)
-    return x.real.astype(float)
+    real = x.real
+    if real.dtype.kind in "iu":
+        return real
+    return real.astype(float)
+
+
+def parsed_number(text):
+    """A number printed by a build: real, or complex with i or j."""
+    text = str(text).strip().strip('"')
+    try:
+        return float(text)
+    except ValueError:
+        z = complex(text.replace("i", "j").replace("I", "j"))
+        return z.real if z.imag == 0 else z
 
 
 def ordered(x):
@@ -844,8 +862,14 @@ class Sel2Metal:
                      if k.startswith(n + ".")}
             status = field("status")[1].strip().strip('"')
             violated = field("c_viol")
-            run.answers[n] = Solve(status in ANSWERS, point, float(field("objective")[1]),
-                                   float(violated[1]) if violated else 0.0)
+            try:
+                objective = parsed_number(field("objective")[1])
+                violation = parsed_number(violated[1]) if violated else 0.0
+            except (TypeError, ValueError):
+                run.answers[n] = Crash("crashed: exit 0, but its objective or constraint "
+                                       "figure is not a number")
+                continue
+            run.answers[n] = Solve(status in ANSWERS, point, objective, violation)
         for n in names:
             run.answers.setdefault(n, Crash("crashed: exit 0, but it printed no answer"))
         run.where = (said or self.name + ASSUMED) + (
@@ -1198,18 +1222,59 @@ def summed(found, reference=""):
 
 def show(x):
     x = numeric(x).item()
-    return f"{x.real:.12g}{x.imag:+.12g}i" if isinstance(x, complex) else format(x, ".12g")
+    if isinstance(x, complex):
+        return f"{x.real:.17g}{x.imag:+.17g}i"
+    if isinstance(x, (int, np.integer)):
+        return str(int(x))
+    return format(x, ".17g")
 
 
 def alike(got, want, tol, absolute=False):
     """Which elements are the same: the real part and the imaginary part, each by
-    the tolerance. One with an imaginary part is never the same as one without."""
+    the tolerance. One with an imaginary part is never the same as one without.
+    An integer is the same as another number only when that number is exactly it,
+    so a float that lost a digit past 2^53 does not pass."""
     def part(got, want):
+        got, want = np.asarray(got), np.asarray(want)
+        if got.dtype.kind in "iu" or want.dtype.kind in "iu":
+            return _alike_whole(got, want)
         with np.errstate(invalid="ignore", over="ignore"):
             finite = np.isfinite(want) & np.isfinite(got)
             near = np.abs(got - want) <= tol * (1.0 if absolute else np.maximum(1.0, np.abs(want)))
         return np.where(finite, near, (got == want) | (np.isnan(got) & np.isnan(want)))
     return part(got.real, want.real) & part(got.imag, want.imag) & ((got.imag == 0) == (want.imag == 0))
+
+
+def _alike_whole(got, want):
+    """Exact agreement when at least one side is an integer array."""
+    got, want = np.broadcast_arrays(np.asarray(got), np.asarray(want))
+    if got.dtype.kind in "iu" and want.dtype.kind in "iu":
+        return got == want
+    out = np.empty(got.shape, dtype=bool)
+    for index in np.ndindex(got.shape):
+        a, b = got[index], want[index]
+        out[index] = _whole_equals(a, b)
+    return out
+
+
+def _whole_equals(a, b):
+    """Python compares an int with a float exactly; numpy would round the int."""
+    if isinstance(a, np.generic):
+        a = a.item()
+    if isinstance(b, np.generic):
+        b = b.item()
+    if isinstance(a, complex) or isinstance(b, complex):
+        return False
+    try:
+        if isinstance(a, (int, np.integer)) and isinstance(b, (int, np.integer)):
+            return int(a) == int(b)
+        if isinstance(a, (int, np.integer)):
+            return bool(np.isfinite(b) and float(b) == int(a))
+        if isinstance(b, (int, np.integer)):
+            return bool(np.isfinite(a) and float(a) == int(b))
+    except (OverflowError, ValueError):
+        return False
+    return False
 
 
 def compare_values(name, got, want, tol, absolute=False, due=None):
@@ -1846,7 +1911,8 @@ def load_data(path):
     path = pathlib.Path(path)
     try:
         if path.suffix == ".json":
-            return {k: np.asarray(v, dtype=float) for k, v in json.loads(path.read_text()).items()}
+            # Keep integers as integers: dtype=float would round 2^53+1 to 2^53.
+            return {k: np.asarray(v) for k, v in json.loads(path.read_text()).items()}
         with np.load(path) as z:
             return {k: np.asarray(z[k]) for k in z.files}
     except (OSError, ValueError) as e:
@@ -2098,7 +2164,11 @@ def main(argv=None):
             summary(done)
         print(f"note: {SHARE}")
         gone = []
+        seen = {r.id for r in done}
         for k in (k for k in known if not any(k in r.used for r in done)):
+            if k[0] not in seen:
+                print(f"listed, but not checked, as that case was not in this run: {' | '.join(k)}")
+                continue
             absent = any(r.id == k[0] and k[1] in r.lines and r.lines[k[1]].status == NOT_RUN
                          for r in done)
             print(f"{'listed, but not checked, as it did not run' if absent else 'FAILS: listed, but it is gone'}"

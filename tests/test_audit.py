@@ -127,6 +127,14 @@ class CI(unittest.TestCase):
         self.assertEqual((["#7: CI failure u"], ["CI: main: offline"]), self.ci(
             *page, by_sha={"h": audit.Unread("offline"), "p": [run(head_sha="p", head_branch="fix")]}))
 
+    def test_a_full_page_that_holds_one_workflow_still_asks_for_the_commit(self):
+        # The newest 100 runs include this commit's successful CI, and leave out
+        # the same commit's failed Lint. Trusting the page would call CI clean.
+        page = [run(conclusion="success")] + [run(head_sha="old")] * 99
+        lint = run(workflow_id=2, name="Lint", conclusion="failure", html_url="lint")
+        self.assertEqual((["main: Lint failure lint"], []), self.ci(
+            *page, by_sha={"h": [run(conclusion="success"), lint], "p": []}))
+
 
 class Reading(unittest.TestCase):
     def test_reads_a_clone_and_never_follows_a_symbolic_link(self):

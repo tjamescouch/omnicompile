@@ -132,7 +132,7 @@ class Rules(unittest.TestCase):
 
     def test_a_wrong_value_names_the_element_both_numbers_and_the_tolerance(self):
         d = self.one(DIFFERENT, v=Value(np.array([1.0, 2.0 + 1e-8])))
-        self.assertIn("v[1] = 2.00000001, reference 2, tolerance 1e-10", d)
+        self.assertIn("v[1] = 2.0000000099999999, reference 2, tolerance 1e-10", d)
 
     def test_a_value_inside_the_tolerance_is_the_same(self):
         self.one(SAME, v=Value(np.array([1.0, 2.0 + 1e-11])))
@@ -633,8 +633,32 @@ case "$(cat "$2")" in 'y = 1 + 1') exit 0;; esac
         self.assertEqual(compare.SelCompile.answer(made, "f").objective, 1 + 2j)
         self.assertEqual(compare.Sel.solved(witness).violation, 5)      # never less than either part
         self.assertEqual(compare.Sel.number(real).value.dtype, float)   # exactly zero, so it is real
+        kept = compare.Sel.number(np.array(9007199254740993, dtype=np.int64))
+        self.assertEqual(kept.value.dtype.kind, "i")
+        self.assertEqual(int(kept.value), 9007199254740993)
         with self.assertRaises(ValueError):
             compare.ordered(z)
+
+    def test_an_integer_past_2_53_is_not_the_rounded_float(self):
+        exact, rounded = 9007199254740993, 9007199254740992.0
+        self.assertIsNotNone(compare.compare_values("y", np.array(rounded), np.array(exact), 1e-10))
+        self.assertIsNone(compare.compare_values("y", np.array(exact), np.array(exact), 1e-10))
+        self.assertFalse(compare.close(rounded, exact, 1e-10))
+        self.assertIn("9007199254740993", compare.show(exact))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "in.json"
+            path.write_text('{"n": 9007199254740993}')
+            self.assertEqual(int(compare.load_data(path)["n"]), 9007199254740993)
+
+    def test_a_complex_objective_is_read_and_a_garbled_one_is_a_crash(self):
+        printed = self.fake("exit 0").parse(
+            ["f"], "f (argmin): x = 1\n  witness: {status: stationary, objective: 1+2i}\n",
+            {"f.x": np.array(1.0)}).answers
+        self.assertEqual(printed["f"].objective, 1 + 2j)
+        garbled = self.fake("exit 0").parse(
+            ["f"], "f (argmin): x = 1\n  witness: {status: stationary, objective: wide}\n",
+            {"f.x": np.array(1.0)}).answers
+        self.assertIsInstance(garbled["f"], Crash)
 
     def test_no_chip_output_drops_an_imaginary_part(self):
         # a register of two elements, one of them complex, is put together from two arrays
@@ -800,6 +824,23 @@ case "$(cat "$2")" in 'y = 1 + 1') exit 0;; esac
                         self.assertIn("states tolerance 0.001 for v: v is chaotic", text)
                     if known == off:
                         self.assertIn("listed, but not checked", text)
+        # a line for a case that was not in this run is not "gone"
+        made = Command([Build("sel"), Build("cpu")],
+                       [Build("metal-df64")]
+                       + [Build(t, not_run="not here") for t in compare.TARGETS
+                          if t != "metal-df64"])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / "p.sel").write_text(SOURCE)
+            (tmp / "known").write_text("other.sel | cpu | v[1] | another case\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch.object(
+                    compare, "Command", lambda home, known, *_: made.knows(known)):
+                got = compare.main([str(tmp / "p.sel"), "--known", str(tmp / "known"),
+                                    "--compilers", str(tmp)])
+            self.assertEqual(got, 0, out.getvalue())
+            self.assertIn("listed, but not checked, as that case was not in this run", out.getvalue())
+            self.assertNotIn("listed, but it is gone", out.getvalue())
 
     def test_a_listed_refusal_is_shown_among_many(self):
         k = ("p", "cpu", "no sort", "cpu has no sort")
@@ -934,7 +975,7 @@ class RealCompilers(unittest.TestCase):
         for source in ("y = max(1, (-8)^(1/3))\n", "m = max(1, (-8)^(1/3)) + 0\n"):
             r, _ = self.lines(self.command, source)
             self.assertIn("the references disagree", r.why)
-            self.assertIn("= 1, reference 1+1.73205080757i", r.lines["cpu"].detail)
+            self.assertIn("= 1, reference 1.0000000000000002+1.7320508075688772i", r.lines["cpu"].detail)
             self.assertNotIn(SAME, [f.status for f in r.lines.values()])
 
     def test_a_local_name_is_not_the_programs(self):
